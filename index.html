@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Turnaround Radar v3 – PoC</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--border:#30363d;--text:#c9d1d9;--muted:#8b949e;
+--green:#3fb950;--yellow:#d29922;--red:#f85149;--blue:#58a6ff;--accent:#bc8cff}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;padding:16px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px;border-bottom:1px solid var(--border);padding-bottom:10px}
+h1{font-size:18px;color:#fff}h1 span{color:var(--accent)}
+.sub{color:var(--muted);font-size:12px}
+.badge{font-size:11px;font-family:ui-monospace,monospace;color:var(--muted);border:1px solid var(--border);border-radius:8px;padding:4px 8px}
+.badge.ok{color:var(--green);border-color:var(--green)} .badge.busy{color:var(--yellow);border-color:var(--yellow)}
+button{background:var(--blue);color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.15)} button:disabled{opacity:.45;cursor:not-allowed}
+button.ghost{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+#progWrap{background:var(--panel2);border:1px solid var(--border);border-radius:8px;height:14px;overflow:hidden;margin:10px 0;display:none}
+#progBar{height:100%;background:linear-gradient(90deg,var(--blue),var(--accent));width:0%}
+#progText{font-size:12px;color:var(--muted);font-family:ui-monospace,monospace}
+.filters{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px;align-items:end}
+label{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}
+input,select{width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:7px 9px;font-size:13px;font-family:inherit}
+input:focus,select:focus{outline:none;border-color:var(--blue)}
+.sliderBox{border:1px solid var(--border);border-radius:8px;padding:6px 10px;background:var(--bg)}
+.sliderBox .lbl{display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px}
+.sliderBox b{color:var(--green);font-family:ui-monospace,monospace}
+input[type=range]{accent-color:var(--green);padding:0}
+.tableWrap{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.tHeader{padding:10px 14px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}
+.tHeader h2{font-size:14px;color:#fff}
+#count{font-size:12px;color:var(--muted);font-family:ui-monospace,monospace}
+.scroll{overflow:auto;max-height:72vh}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{position:sticky;top:0;background:var(--panel);color:var(--muted);text-align:left;padding:8px;font-size:11px;text-transform:uppercase;letter-spacing:.04em;cursor:pointer;user-select:none;white-space:nowrap;border-bottom:1px solid var(--border)}
+th:hover{color:var(--text)}
+td{padding:7px 8px;border-bottom:1px solid #21262d;white-space:nowrap}
+tbody tr:hover td{background:#1b2230;cursor:pointer}
+.name{font-weight:600;color:#fff}
+.tick{color:var(--muted);font-size:11px;font-family:ui-monospace,monospace}
+.pill{display:inline-block;font-size:10px;font-weight:700;border-radius:6px;padding:2px 6px}
+.p-hi{background:#0f3d1f;color:var(--green)} .p-mid{background:#3d2f0f;color:var(--yellow)} .p-lo{background:#3d0f0f;color:var(--red)} .p-na{background:var(--panel2);color:var(--muted)}
+.tag{display:inline-block;font-size:10px;border-radius:5px;padding:1px 5px;margin:0 1px;border:1px solid}
+.t-g{background:#0f3d1f;color:var(--green);border-color:var(--green)} .t-y{background:#3d2f0f;color:var(--yellow);border-color:var(--yellow)} .t-b{background:#0f2a3d;color:var(--blue);border-color:var(--blue)} .t-m{background:var(--panel2);color:var(--muted);border-color:var(--border)}
+.empty{color:var(--muted);text-align:center;padding:40px 10px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:18px;width:min(820px,94vw);max-height:88vh;overflow:auto}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+.mHead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px}
+.mHead h2{font-size:17px;color:#fff}
+.close{background:var(--panel2);border:1px solid var(--border);color:var(--text);border-radius:8px;width:32px;height:32px;font-size:14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:10px 0}
+.kpi{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:9px}
+.kpi .k{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.kpi .v{font-size:17px;font-weight:700;font-family:ui-monospace,monospace;margin-top:2px}
+.kpi .s{font-size:11px;color:var(--muted)}
+h3.sec{font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.06em;margin:14px 0 6px}
+.ind{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:12.5px}
+.ind .n{width:250px;color:var(--text)}
+.ind .bar{flex:1;height:6px;border-radius:3px;background:var(--panel2);overflow:hidden}
+.ind .bar i{display:block;height:100%}
+.ind .raw{width:90px;text-align:right;font-family:ui-monospace,monospace;color:var(--muted)}
+.ind .sc{width:44px;text-align:center}
+.cat{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;margin:6px 0}
+.catlabel{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text)}
+.chk{accent-color:var(--green);width:16px;height:16px;cursor:pointer}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+.links{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+.links a{font-size:12px;border:1px solid var(--border);border-radius:8px;padding:5px 10px;background:var(--panel2)}
+#toast{position:fixed;bottom:18px;right:18px;background:var(--panel);border:1px solid var(--green);border-radius:10px;padding:10px 14px;font-size:13px;display:none;z-index:60}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Turnaround <span>Radar v3</span> <span style="font-size:12px;color:var(--muted)">PoC</span></h1>
+    <div class="sub">24-indikatormodell · maskinen sållar, du kvalificerar · data via egen server (Yahoo Finance)</div>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span class="badge" id="statusBadge">Ingen data ännu</span>
+    <button id="refreshBtn" onclick="startRefresh()">▶ Uppdatera nu</button>
+    <button class="ghost" onclick="exportCSV()">Exportera CSV</button>
+  </div>
+</header>
+
+<div id="progWrap"><div id="progBar"></div></div>
+<div id="progText"></div>
+
+<div class="filters">
+  <div><label>Sök bolag/ticker</label><input id="q" placeholder="T.ex. Husqvarna, SKF…"></div>
+  <div><label>Land</label><select id="land"><option value="ALL">Alla länder</option></select></div>
+  <div><label>Strategimall</label><select id="preset">
+    <option value="ALL">-- Totalranking (24p-modellen) --</option>
+    <option value="EARLY">Turnaround – tidig fas (EMA9 vänder)</option>
+    <option value="CONFIRMED">Turnaround – bekräftad vändning</option>
+    <option value="DEEP">Deep value (P/S &lt; 0,75x)</option>
+    <option value="BREAKOUT">Breakout / volymackumulation</option>
+    <option value="QUALITY">Stabila kassaflödesbolag (soliditet &gt; 40%)</option>
+    <option value="FUND">Bolag med fundamentaldatat (fas 2)</option>
+  </select></div>
+  <div><label>Min. totalpoäng</label><input id="minScore" type="number" value="0" min="0" max="100"></div>
+  <div class="sliderBox">
+    <div class="lbl"><span style="color:var(--muted);font-size:11px">HÅRDHET (1–100)</span><b id="hardLbl">35 (mjuk kurva)</b></div>
+    <input type="range" id="hard" min="1" max="100" value="35" oninput="onHardness(this.value)">
+  </div>
+</div>
+
+<div class="tableWrap">
+  <div class="tHeader"><h2>Ranking – turnaroundkandidater</h2><span id="count">0 av 0 bolag</span></div>
+  <div class="scroll">
+    <table>
+      <thead><tr>
+        <th data-k="rank">#</th><th data-k="name">Bolag</th><th data-k="total">Totalpoäng</th>
+        <th data-k="status">Status</th><th data-k="price">Kurs</th><th data-k="upside">Riktkurs / Uppsida</th>
+        <th data-k="drop">Kursfall</th><th data-k="ps">P/S</th><th data-k="evs">EV/S</th>
+        <th data-k="solidity">Soliditet</th><th>Tekniskt</th><th data-k="upd">Uppdaterad</th>
+      </tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    <div class="empty" id="empty">Ingen data ännu. Tryck på "Uppdatera nu" så hämtar servern hela universumet (första körningen tar ca 5–10 min).</div>
+  </div>
+</div>
+
+<dialog id="dlg"><button class="close" onclick="dlg.close()" style="position:sticky;top:0;float:right">✕</button><div id="dlgBody"></div></dialog>
+<div id="toast"></div>
+
+<script>
+"use strict";
+/* ============ Turnaround Radar v3 PoC – frontend ============ */
+const API = "";   // samma ursprung som servern
+const $ = id => document.getElementById(id);
+const dlg = $("dlg");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (v, d = 2) => (v == null || isNaN(v)) ? "–" : Number(v).toFixed(d).replace(".", ",");
+let COMPANIES = [];
+let sortKey = "total", sortDir = -1;
+let flags = {};   // ticker -> {c11,c12,c15,c16,c20}  (katalysatorer, sparas lokalt)
+try { flags = JSON.parse(localStorage.getItem("tr3_flags") || "{}"); } catch (e) { flags = {}; }
+function saveFlags() { try { localStorage.setItem("tr3_flags", JSON.stringify(flags)); } catch (e) {} }
+
+/* ---------- 24 indikatorer: definitioner (TR-24-modellen) ---------- */
+const IND = [
+  { k: "drop",     n: "01. Kursfall från topp ≥35%",            g: "F", cont: true, bad: 10, good: 60,  inv: true,  raw: c => c.dropPct,           unit: "%" },
+  { k: "ps",       n: "02. P/S ≤ 1,20x",                        g: "F", cont: true, bad: 2.5, good: 0.4, inv: true,  raw: c => c.ps,               unit: "x" },
+  { k: "evs",      n: "03. EV/Sales ≤ 1,50x",                   g: "F", cont: true, bad: 3.5, good: 0.5, inv: true,  raw: c => c.evs,              unit: "x" },
+  { k: "sol",      n: "04. Soliditet ≥ 30%",                   g: "F", cont: true, bad: 10, good: 45,  inv: true,  raw: c => c.solidity,         unit: "%" },
+  { k: "cr",       n: "05. Balanslikviditet ≥ 1,20x",           g: "F", cont: true, bad: 0.6, good: 1.8, inv: true,  raw: c => c.cr,               unit: "x" },
+  { k: "ocf",      n: "06. Positivt operativt kassaflöde",       g: "F", cont: false, vals: { positive: 100, negative: 0 }, raw: c => c.ocfFlag, unit: "" },
+  { k: "pe",       n: "07. Vinstläge / P/E ≤ 16",               g: "F", cont: true, bad: 40, good: 8,   inv: true,  raw: c => c.pe,               unit: "x" },
+  { k: "gmt",      n: "08. Bruttomarginal stigande",            g: "F", cont: true, bad: -3, good: 3,   inv: true,  raw: c => c.gmTrend,          unit: "pp" },
+  { k: "invd",     n: "09. Varulager & nettoskuld minskar",     g: "F", cont: true, bad: 20,  good: -5,  inv: true,  raw: c => c.invTrend,         unit: "%" },
+  { k: "liq",      n: "10. Likviditet (omsättning ≥ 15M/dag)",  g: "F", cont: true, bad: 2,  good: 25,  inv: true,  raw: c => c.avgTurnoverM,     unit: "M" },
+  { k: "c11",      n: "11. Ny VD/CFO eller insiderköp",         g: "K", cont: false, flag: "c11" },
+  { k: "c12",      n: "12. Konkret sparpaket/omstrukturering",  g: "K", cont: false, flag: "c12" },
+  { k: "ps2",      n: "13. Djup värderingsrabatt P/S ≤ 0,80x",  g: "V", cont: true, bad: 1.6, good: 0.3, inv: true,  raw: c => c.ps,               unit: "x" },
+  { k: "evsps",    n: "14. Skuldkontroll (EV/S − P/S ≤ 0,45)",  g: "V", cont: true, bad: 1.2, good: 0,   inv: true,  raw: c => (c.evs != null && c.ps != null) ? c.evs - c.ps : null, unit: "x" },
+  { k: "c15",      n: "15. Minskade engångsposter",             g: "K", cont: false, flag: "c15" },
+  { k: "c16",      n: "16. Orderingång stabiliseras",           g: "K", cont: false, flag: "c16" },
+  { k: "ma50",     n: "17. Trendbrott över MA50/EMA21",          g: "T", cont: false, raw: c => c.aboveMA50 ? 100 : 0, bool: c => c.aboveMA50 },
+  { k: "rsi",      n: "18. RSI-divergens/momentum (35–62)",     g: "T", cont: true, bad: 78, good: 45,  inv: true,  raw: c => c.rsi14,            unit: "" },
+  { k: "vol",      n: "19. Volymackumulation på uppgång",       g: "T", cont: true, bad: 0.6, good: 1.6, inv: true,  raw: c => c.volAccumRatio,    unit: "x" },
+  { k: "c20",      n: "20. Innovationsförmåga/nya produkter",   g: "K", cont: false, flag: "c20" },
+  { k: "ema9",     n: "21. Tidig fas: EMA9 vänder mot EMA21",   g: "T", cont: false, raw: c => c.ema9Turning ? 100 : 0, bool: c => c.ema9Turning },
+  { k: "cmf",      n: "22. Pengaflöde CMF > 0",                  g: "T", cont: true, bad: -0.15, good: 0.12, inv: true, raw: c => c.cmf20,        unit: "" },
+  { k: "bb",       n: "23. Bollinger %B 0,25–0,85",             g: "T", cont: true, bad: 0.02, good: 0.5, inv: false, lo2: 0.25, hi2: 0.85, raw: c => c.bbPctB, unit: "" },
+  { k: "w52l",     n: "24. Bottenläge nära 52v-lägsta",          g: "T", cont: false, raw: c => c.near52wLow ? 100 : 0, bool: c => c.near52wLow }
+];
+
+/* ---------- Hårdhet + sigmoid (TR-24:s motor) ---------- */
+let HARDNESS = 35;
+function curveParams() {
+  const t = (HARDNESS - 1) / 99;
+  return { steep: 1.2 + 43.8 * Math.pow(1 - t, 1.35), mid: 0.02 + 2.48 * Math.pow(t, 5) };
+}
+function softScore(val, bad, good, inv, lo2, hi2) {
+  if (val == null || isNaN(val)) return null;
+  if (lo2 != null && hi2 != null) { if (val >= lo2 && val <= hi2) return 100; }
+  const lo = Math.min(bad, good), hi = Math.max(bad, good);
+  let s;
+  if (inv) {
+    if (val <= good) return 100;
+    const width = hi - lo || Math.abs(good) * 0.5 || 1;
+    const norm = (val - good) / width;
+    const p = curveParams();
+    s = 100 / (1 + Math.exp(p.steep * (norm - p.mid)));
+  } else {
+    if (val >= good) return 100;
+    const width = hi - lo || 1;
+    const norm = (good - val) / width;
+    const p = curveParams();
+    s = 100 / (1 + Math.exp(p.steep * (norm - p.mid)));
+  }
+  return s < 0.5 ? 0 : Math.round(Math.min(100, s));
+}
+function onHardness(v) {
+  HARDNESS = Math.min(100, Math.max(1, parseInt(v) || 35));
+  const desc = HARDNESS <= 30 ? "mycket mjuk" : HARDNESS <= 65 ? "mjuk kurva" : "strikt gräns";
+  $("hardLbl").textContent = HARDNESS + " (" + desc + ")";
+  render();
+}
+
+/* ---------- Poängsättning av ett bolag ---------- */
+function evaluate(c) {
+  const f = flags[c.ticker] || {};
+  const out = {};
+  let sum = 0, n = 0;
+  IND.forEach(i => {
+    let sc = null, raw = null;
+    if (i.flag) {
+      raw = f[i.flag] ? "Ja" : "Nej";
+      sc = f[i.flag] ? 100 : 0;
+    } else if (i.cont) {
+      raw = i.raw(c);
+      if (i.vals) { sc = i.vals[raw] ?? null; }
+      else sc = softScore(raw, i.bad, i.good, i.inv, i.lo2, i.hi2);
+    } else {
+      raw = i.raw(c);
+      sc = raw;
+    }
+    out[i.k] = { sc, raw, label: i.n, unit: i.unit || "" };
+    if (sc != null) { sum += sc / 100; n++; }
+  });
+  const total = n > 0 ? Math.round(sum / n * 100) : null;      // vägd medel (0-100)
+  const total24 = Math.round(sum * 10) / 10;                    // poäng av 24
+  let status = "Värdefälla", color = "p-lo";
+  if (total24 >= 17.5 && (c.aboveMA50 || (c.ema9Turning && c.cmf20 > 0))) { status = "Bekräftad vändning"; color = "p-hi"; }
+  else if (total24 >= 14.5) { status = "Tidig vändning"; color = "p-mid"; }
+  else if (total24 >= 11.5) { status = "Bevakning"; color = "p-mid"; }
+  return { ind: out, total, total24, status, color };
+}
+
+/* ---------- Riktkurs, tidshorisont, CAGR (TR-24:s modell) ---------- */
+function targetPrice(c, ev) {
+  const price = Math.max(0.01, c.price || 1);
+  const ps = Math.max(0.05, c.ps || 0.5);
+  const drop = Math.min(92, Math.max(5, c.dropPct || 35)) / 100;
+  const peak = price / (1 - drop);
+  let basePS = 0.72;
+  if (ev.total24 >= 18) basePS = 0.90; else if (ev.total24 >= 15) basePS = 0.78;
+  if (c.gmTrend != null && c.gmTrend > 0) basePS += 0.08;
+  if (flags[c.ticker] && flags[c.ticker].c20) basePS += 0.08;
+  if (c.gmTrend != null && c.gmTrend < 0) basePS -= 0.12;
+  const capPS = Math.min(ps * 1.45, Math.max(ps * 1.05, basePS));
+  const psTarget = price * (capPS / ps);
+  const fibF = (c.aboveMA50 && c.cmf20 > 0) ? 0.30 : (c.ema9Turning ? 0.25 : 0.20);
+  const fibTarget = price + (peak - price) * fibF;
+  let blended = psTarget * 0.70 + fibTarget * 0.30;
+  let disc = 0; const reasons = [];
+  if (c.solidity != null && c.solidity < 30) { disc += 12; reasons.push("soliditet < 30%"); }
+  if (c.ocfFlag === "negative") { disc += 12; reasons.push("negativt kassaflöde"); }
+  blended *= (1 - disc / 100);
+  const model = Math.max(price * 0.95, Math.min(price * 1.65, blended));
+  let months = 15;
+  if (c.aboveMA50 && c.cmf20 > 0 && c.ocfFlag === "positive") months -= 4;
+  else if (!c.aboveMA50 && !c.ema9Turning) months += 4;
+  if (c.ocfFlag === "negative") months += 5;
+  months = Math.min(30, Math.max(8, months));
+  const upside = (model / price - 1) * 100;
+  const cagr = (Math.pow(model / price, 12 / months) - 1) * 100;
+  const horizon = months <= 11 ? "6–12 mån" : months <= 16 ? "12–18 mån" : months <= 22 ? "18–24 mån" : "24–36 mån";
+  return { model, upside, cagr, horizon, disc, reasons, peak, capPS, months };
+}
+
+/* ---------- Data & refresh ---------- */
+async function fetchData() {
+  try {
+    const r = await fetch(API + "/api/data", { cache: "no-store" });
+    const j = await r.json();
+    COMPANIES = j.companies || [];
+    updateStatus(j);
+    if (j.running) pollProgress();
+    render();
+  } catch (e) { toast("Kunde inte nå servern: " + e.message); }
+}
+function updateStatus(j) {
+  const b = $("statusBadge");
+  if (j.running) { b.className = "badge busy"; b.textContent = "Skannar… " + (j.progress ? j.progress.label : ""); }
+  else if (COMPANIES.length) {
+    b.className = "badge ok";
+    b.textContent = "Data: " + COMPANIES.length + " bolag · uppdaterad " + (j.lastRun ? j.lastRun.slice(0, 16).replace("T", " ") : "–");
+  } else { b.className = "badge"; b.textContent = "Ingen data ännu"; }
+}
+let polling = null;
+async function pollProgress() {
+  $("progWrap").style.display = "block";
+  clearInterval(polling);
+  polling = setInterval(async () => {
+    try {
+      const j = await (await fetch(API + "/api/data")).json();
+      const p = j.progress || {};
+      $("progBar").style.width = p.total ? (p.done / p.total * 100) + "%" : "5%";
+      $("progText").textContent = p.label || "";
+      updateStatus(j);
+      if (!j.running) {
+        clearInterval(polling); polling = null;
+        $("refreshBtn").disabled = false;
+        setTimeout(() => { $("progWrap").style.display = "none"; }, 1500);
+        fetchData();
+        toast("Skanning klar! " + (j.companies ? j.companies.length : 0) + " bolag uppdaterade." + (j.errors && j.errors.length ? " (" + j.errors.length + " misslyckades)" : ""));
+      }
+    } catch (e) { /* fortsätt polla */ }
+  }, 1500);
+}
+async function startRefresh() {
+  $("refreshBtn").disabled = true;
+  try {
+    const r = await fetch(API + "/api/refresh", { method: "POST" });
+    const j = await r.json();
+    if (j.alreadyRunning) { toast("En skanning pågår redan."); pollProgress(); return; }
+    toast("Skanning startad! Servern hämtar hela universumet – följ förloppet nedan.");
+    pollProgress();
+  } catch (e) { toast("Kunde inte starta: " + e.message); $("refreshBtn").disabled = false; }
+}
+
+/* ---------- Land & filter ---------- */
+function landOf(t) {
+  const m = t.split(".");
+  if (/\.ST$/.test(t)) return "SE";
+  if (/\.OL$/.test(t)) return "NO";
+  if (/\.CO$/.test(t)) return "DK";
+  if (/\.HE$/.test(t)) return "FI";
+  if (/\.DE$|\.F$/.test(t)) return "DE";
+  if (/\.L$/.test(t)) return "UK";
+  if (/\.AS$/.test(t)) return "NL";
+  return "US";
+}
+function populateLands() {
+  const set = [...new Set(COMPANIES.map(c => landOf(c.ticker)))].sort();
+  $("land").innerHTML = '<option value="ALL">Alla länder</option>' + set.map(l => `<option value="${l}">${l}</option>`).join("");
+}
+
+/* ---------- Render ---------- */
+function filtered() {
+  const q = $("q").value.trim().toLowerCase();
+  const land = $("land").value;
+  const preset = $("preset").value;
+  const minS = parseFloat($("minScore").value) || 0;
+  const rows = COMPANIES.map(c => {
+    const ev = evaluate(c);
+    const tr = (c.ps != null) ? targetPrice(c, ev) : null;
+    return { c, ev, tr, land: landOf(c.ticker) };
+  });
+  let out = rows.filter(r => {
+    if (land !== "ALL" && r.land !== land) return false;
+    if (q && !((r.c.name + " " + r.c.ticker).toLowerCase().includes(q))) return false;
+    if (r.ev.total != null && r.ev.total < minS) return false;
+    switch (preset) {
+      case "EARLY": if (!r.c.ema9Turning) return false; break;
+      case "CONFIRMED": if (!r.c.aboveMA50 || r.ev.total24 < 16) return false; break;
+      case "DEEP": if (!(r.c.ps != null && r.c.ps <= 0.75)) return false; break;
+      case "BREAKOUT": if (!(r.c.volAccumRatio > 1.2 || r.c.cmf20 > 0.05)) return false; break;
+      case "QUALITY": if (!(r.c.solidity != null && r.c.solidity >= 40 && r.c.ocfFlag === "positive")) return false; break;
+      case "FUND": if (r.c.ps == null) return false; break;
+    }
+    return true;
+  });
+  const keyMap = {
+    rank: () => 0, name: r => r.c.name, total: r => r.ev.total, status: r => r.ev.total,
+    price: r => r.c.price, upside: r => r.tr ? r.tr.upside : -999, drop: r => r.c.dropPct,
+    ps: r => r.c.ps ?? 999, evs: r => r.c.evs ?? 999, solidity: r => r.c.solidity ?? -1, upd: () => 0
+  };
+  out.sort((a, b) => {
+    const ka = keyMap[sortKey](a), kb = keyMap[sortKey](b);
+    if (typeof ka === "string") return -sortDir * ka.localeCompare(kb, "sv");
+    return -sortDir * ((ka ?? -999) - (kb ?? -999));
+  });
+  return out;
+}
+function render() {
+  const rows = filtered();
+  $("count").textContent = rows.length + " av " + COMPANIES.length + " bolag";
+  $("empty").style.display = rows.length ? "none" : "block";
+  $("tbody").innerHTML = rows.map((r, i) => {
+    const c = r.c, ev = r.ev, tr = r.tr;
+    const sc = ev.total == null ? "p-na" : ev.total >= 60 ? "p-hi" : ev.total >= 40 ? "p-mid" : "p-lo";
+    const ta = [
+      c.aboveMA50 ? '<span class="tag t-g">&gt;MA50</span>' : "",
+      c.ema9Turning ? '<span class="tag t-b">EMA9+</span>' : "",
+      c.cmf20 > 0 ? '<span class="tag t-g">CMF+</span>' : "",
+      c.volAccumRatio > 1.2 ? '<span class="tag t-y">Vol+</span>' : "",
+      c.near52wLow ? '<span class="tag t-y">52vL</span>' : ""
+    ].filter(Boolean).join("") || '<span class="tag t-m">svag TA</span>';
+    const up = tr ? (tr.upside >= 0 ? "+" : "") + Math.round(tr.upside) + "%" : "–";
+    const upCol = tr ? (tr.upside >= 15 ? "var(--green)" : tr.upside >= 0 ? "var(--yellow)" : "var(--red)") : "var(--muted)";
+    return `<tr data-t="${esc(c.ticker)}">
+      <td>${i + 1}</td>
+      <td><span class="name">${esc(c.name)}</span><br><span class="tick">${esc(c.ticker)} · ${r.land}${c.mcap ? " · " + fmt(c.mcap / 1e9, 1) + "Mrd" : ""}</span></td>
+      <td><span class="pill ${sc}" style="font-size:12px">${ev.total ?? "–"}</span><br><span class="tick">${fmt(ev.total24, 1)} / 24p</span></td>
+      <td><span class="pill ${ev.color}">${ev.status}</span></td>
+      <td style="font-family:ui-monospace,monospace">${fmt(c.price)} <span class="tick">${esc(c.currency)}</span></td>
+      <td style="font-family:ui-monospace,monospace">${tr ? fmt(tr.model) + ' <b style="color:' + upCol + '">(' + up + ' · ' + fmt(tr.cagr, 0) + '%/år)</b>' : "–"}</td>
+      <td style="font-family:ui-monospace,monospace;color:var(--red)">−${fmt(c.dropPct, 0)}%</td>
+      <td style="font-family:ui-monospace,monospace">${fmt(c.ps)}</td>
+      <td style="font-family:ui-monospace,monospace">${fmt(c.evs)}</td>
+      <td style="font-family:ui-monospace,monospace">${c.solidity != null ? fmt(c.solidity, 0) + "%" : "–"}</td>
+      <td>${ta}</td>
+      <td class="tick">${c.ps != null ? "F1+F2" : "F1"}</td>
+    </tr>`;
+  }).join("");
+  $("tbody").querySelectorAll("tr").forEach(tr => tr.addEventListener("click", () => showDetail(tr.dataset.t)));
+}
+
+/* ---------- Detaljvy ---------- */
+function showDetail(ticker) {
+  const c = COMPANIES.find(x => x.ticker === ticker);
+  if (!c) return;
+  const ev = evaluate(c);
+  const tr = (c.ps != null) ? targetPrice(c, ev) : null;
+  const f = flags[ticker] || {};
+  const bar = sc => {
+    const col = sc == null ? "#2d3748" : sc >= 60 ? "#3fb950" : sc >= 40 ? "#d29922" : "#f85149";
+    return `<span class="bar"><i style="width:${sc ?? 0}%;background:${col}"></i></span>
+      <span class="pill ${sc == null ? "p-na" : sc >= 60 ? "p-hi" : sc >= 40 ? "p-mid" : "p-lo"} sc">${sc ?? "–"}</span>`;
+  };
+  const row = i => {
+    const d = ev.ind[i.k];
+    const raw = i.flag ? (f[i.flag] ? "Ja" : "Nej") : (d.raw != null && !isNaN(d.raw) ? fmt(d.raw, Math.abs(d.raw) >= 100 ? 0 : 2) + (i.unit || "") : (d.raw != null ? String(d.raw) : "–"));
+    const ctrl = i.flag
+      ? `<input type="checkbox" class="chk" ${f[i.flag] ? "checked" : ""} onchange="toggleFlag('${esc(ticker)}','${i.flag}',this.checked)">`
+      : "";
+    return `<div class="ind"><span class="n">${esc(i.n)}</span>${i.flag ? ctrl : ""}${bar(d.sc)}<span class="raw">${raw}</span></div>`;
+  };
+  $("dlgBody").innerHTML = `
+    <div class="mHead"><div>
+      <h2>${esc(c.name)}</h2>
+      <div class="sub">${esc(c.ticker)} · ${esc(c.exchange || "")} · ${fmt(c.price)} ${esc(c.currency)} · totalpoäng <b style="color:#fff">${ev.total ?? "–"}/100 (${fmt(ev.total24, 1)}/24p)</b> · <span class="pill ${ev.color}">${ev.status}</span></div>
+    </div></div>
+    <div class="kpis">
+      <div class="kpi"><div class="k">Kurs</div><div class="v">${fmt(c.price)} ${esc(c.currency)}</div><div class="s">52v: ${fmt(c.w52l)}–${fmt(c.w52h)}</div></div>
+      <div class="kpi"><div class="k">Kursfall från topp</div><div class="v">−${fmt(c.dropPct, 0)}%</div><div class="s">RSI14: ${fmt(c.rsi14, 0)} · CMF: ${fmt(c.cmf20, 3)}</div></div>
+      <div class="kpi"><div class="k">Riktkurs (modell)</div><div class="v">${tr ? fmt(tr.model) : "–"}</div><div class="s">${tr ? "(" + Math.round(tr.upside) + "% · " + tr.horizon + " · " + fmt(tr.cagr, 0) + "%/år)" : "kräver fundamentaldatat"}</div></div>
+      <div class="kpi"><div class="k">Analytiker</div><div class="v">${c.analystTarget ? fmt(c.analystTarget) : "–"}</div><div class="s">${esc(c.recKey || "–")}${c.analystCount ? " · " + c.analystCount + " st" : ""}</div></div>
+    </div>
+    ${tr ? `<h3 class="sec">Riktkursmodellen</h3>
+      <div class="sub">Normaliserat P/S ${fmt(tr.capPS)}x (70 %) + Fibonacci ${fmt(tr.peak)} (30 %)${tr.disc ? " − " + tr.disc + "% riskrabatt (" + esc(tr.reasons.join(", ")) + ")" : ""}. Horisont ${tr.horizon} (${tr.months} mån).</div>` : ""}
+    <h3 class="sec">Poäng per indikator</h3>
+    <div class="cat"><div class="catlabel" style="color:var(--accent);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Fundamentalt (01–10)</div>${IND.filter(i => i.g === "F").map(row).join("")}</div>
+    <div class="cat"><div class="catlabel" style="color:var(--accent);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Värdering & katalysatorer (11–16, 20)</div>${IND.filter(i => ["K", "V"].includes(i.g)).map(row).join("")}
+    <div class="sub" style="margin-top:4px">Katalysatorerna sätts av dig (i v3: automatiska förslag från nyhets-/insiderskanning som du bekräftar – i PoC:n manuellt).</div></div>
+    <div class="cat"><div class="catlabel" style="color:var(--accent);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Tekniskt (17–19, 21–24)</div>${IND.filter(i => i.g === "T").map(row).join("")}</div>
+    <div class="links">
+      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(c.ticker)}" target="_blank" rel="noopener">Yahoo Finance ↗</a>
+      <a href="https://www.avanza.se/sok.html?query=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">Avanza ↗</a>
+      <a href="https://se.marketscreener.com/sok/?q=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">MarketScreener ↗</a>
+      ${landOf(c.ticker) === "SE" ? `<a href="https://www.borskollen.se/riktkurser?q=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">Börskollen ↗</a>` : ""}
+    </div>`;
+  dlg.showModal();
+}
+function toggleFlag(ticker, key, val) {
+  if (!flags[ticker]) flags[ticker] = {};
+  flags[ticker][key] = val;
+  saveFlags();
+  render();
+  showDetail(ticker);
+}
+
+/* ---------- CSV ---------- */
+function exportCSV() {
+  const rows = filtered();
+  if (!rows.length) { toast("Inget att exportera."); return; }
+  const head = ["Rank", "Ticker", "Namn", "Land", "Totalpoang_100", "Poang_24", "Status", "Kurs", "Valuta",
+    "Riktkurs", "Uppsida_pct", "CAGR_pct_ar", "Kursfall_pct", "P_S", "EV_S", "Soliditet_pct", "RSI14", "CMF20"];
+  const lines = [head.join(";")];
+  rows.forEach((r, i) => {
+    const c = r.c, tr = r.tr;
+    lines.push([i + 1, c.ticker, c.name, landOf(c.ticker), r.ev.total ?? "", String(r.ev.total24).replace(".", ","),
+      r.ev.status, fmt(c.price), c.currency, tr ? fmt(tr.model) : "", tr ? Math.round(tr.upside) : "",
+      tr ? Math.round(tr.cagr) : "", Math.round(c.dropPct), fmt(c.ps), fmt(c.evs),
+      c.solidity != null ? Math.round(c.solidity) : "", fmt(c.rsi14, 1), fmt(c.cmf20, 3)].join(";"));
+  });
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "turnaround_radar_poc.csv"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast("Exporterade " + rows.length + " rader.");
+}
+
+/* ---------- Toast ---------- */
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(window._tt); window._tt = setTimeout(() => t.style.display = "none", 4500);
+}
+
+/* ---------- Init ---------- */
+document.querySelectorAll("th[data-k]").forEach(th => th.addEventListener("click", () => {
+  const k = th.dataset.k;
+  if (sortKey === k) sortDir *= -1; else { sortKey = k; sortDir = k === "name" ? 1 : -1; }
+  render();
+}));
+["q", "land", "preset", "minScore"].forEach(id => $(id).addEventListener("input", render));
+$("land").addEventListener("change", render); $("preset").addEventListener("change", render);
+fetchData().then(populateLands);
+</script>
+</body>
+</html>
