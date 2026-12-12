@@ -21,7 +21,7 @@ const path = require("path");
 const PORT = process.env.PORT || 3000;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const CHART_PAUSE_MS = 320;        // artighet mot Yahoo
-const SUMMARY_PAUSE_MS = 380;
+const SUMMARY_PAUSE_MS = 900;
 const DETAIL_N = 40;                // antal bolag som får fundamentaldatat i fas 2
 const DATA_FILE = path.join(__dirname, "radar_data.json");
 
@@ -79,27 +79,43 @@ function persist() {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------- Yahoo cookie + crumb (krävs för quoteSummary/fundamentaldata) ---------- */
-let yahooCrumb = null, crumbFetchedAt = 0;
+let yahooCrumb = null, yahooCookie = null, crumbFetchedAt = 0;
 async function getYahooCrumb(force = false) {
   // Crumb är giltlig länge; hämta ny högst var 30:e minut eller vid force
   if (!force && yahooCrumb && (Date.now() - crumbFetchedAt) < 30 * 60 * 1000) return yahooCrumb;
-  try {
-    // Steg 1: hämta cookie från fc.yahoo.com (svarar med 404 men sätter cookie)
-    const c1 = await fetch("https://fc.yahoo.com", { headers: { "User-Agent": UA } });
-    const raw = c1.headers.get("set-cookie") || "";
-    const cookie = raw.split(/,(?=[^;]+=)/).map(s => s.split(";")[0]).join("; ");
-    // Steg 2: hämta crumb med cookien
-    const c2 = await fetch("https://query1.finance.yahoo.com/v1/test/getcrumb", {
-      headers: { "User-Agent": UA, "Cookie": cookie, "Accept": "text/plain" }
-    });
-    if (c2.ok) {
-      const crumb = (await c2.text()).trim();
-      if (crumb && crumb.length < 32 && !crumb.includes("<")) {
-        yahooCrumb = crumb; crumbFetchedAt = Date.now();
-        console.log("Yahoo-crumb hämtad: " + crumb);
+  const cookieUrls = ["https://fc.yahoo.com", "https://finance.yahoo.com/quote/%5EOMX/", "https://finance.yahoo.com"];
+  for (const cu of cookieUrls) {
+    try {
+      // Steg 1: hämta cookie
+      const c1 = await fetch(cu, { headers: { "User-Agent": UA }, redirect: "follow" });
+      const setCookies = [];
+      try {
+        const sc = c1.headers.getSetCookie ? c1.headers.getSetCookie() : [c1.headers.get("set-cookie") || ""];
+        sc.forEach(s => { if (s) setCookies.push(s.split(";")[0]); });
+      } catch (_) {}
+      if (c1.headers.get("set-cookie")) {
+        String(c1.headers.get("set-cookie")).split(/,(?=[^;]+=)/).forEach(s => {
+          const p = s.split(";")[0]; if (p) setCookies.push(p);
+        });
       }
-    }
-  } catch (e) { console.log("Crumb-hämtning misslyckades: " + (e.message || e)); }
+      const cookie = [...new Set(setCookies)].join("; ");
+      if (cookie) yahooCookie = cookie;
+      // Steg 2: hämta crumb med (ev.) cookien
+      const c2 = await fetch("https://query1.finance.yahoo.com/v1/test/getcrumb", {
+        headers: { "User-Agent": UA, "Cookie": yahooCookie || cookie || "", "Accept": "*/*" }
+      });
+      console.log("Crumb-försök via " + cu + ": HTTP " + c2.status + ", cookie-längd " + (yahooCookie || cookie || "").length);
+      if (c2.ok) {
+        const crumb = (await c2.text()).trim();
+        if (crumb && crumb.length < 32 && !crumb.includes("<")) {
+          yahooCrumb = crumb; crumbFetchedAt = Date.now();
+          console.log("Yahoo-crumb hämtad: " + crumb);
+          return yahooCrumb;
+        }
+        console.log("Crumb-svar ogiltigt: " + crumb.slice(0, 80));
+      }
+    } catch (e) { console.log("Crumb-försök via " + cu + " misslyckades: " + (e.message || e)); }
+  }
   return yahooCrumb;
 }
 
