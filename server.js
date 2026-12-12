@@ -247,9 +247,8 @@ async function fmpGet(urlPath, tries = 2) {
       });
       if (!res.ok) throw new Error("FMP HTTP " + res.status);
       const j = await res.json();
-      if (Array.isArray(j) && j.length && j[0] && !j[0].Error) return j;
-      if (j && !Array.isArray(j) && !j.Error) return j;
-      throw new Error("FMP tomt/fel: " + JSON.stringify(j).slice(0, 80));
+      if (j && !Array.isArray(j) && j.Error) throw new Error("FMP fel: " + JSON.stringify(j).slice(0, 100));
+      return j;
     } catch (e) { lastErr = e; await sleep(700); }
   }
   throw lastErr;
@@ -271,6 +270,11 @@ async function fetchSummaryFMP(ticker) {
   const km = (Array.isArray(keyA) ? keyA[0] : keyA) || {};
   const bs = (Array.isArray(bsA) ? bsA : [bsA]).filter(Boolean);
   const inc = (Array.isArray(incA) ? incA : [incA]).filter(Boolean);
+
+  // Tolerant: duger om vi fått något alls; logga annars orsaken
+  if (!q.symbol && !ra.symbol && !km.symbol && !bs.length && !inc.length) {
+    throw new Error("FMP tomt svar (ticker-format eller plan?)");
+  }
 
   const ps = ra.priceToSalesRatioTTM ?? km.priceToSalesRatioTTM ?? null;
   const evs = ra.evToSalesRatioTTM ?? km.evToSalesRatioTTM ?? null;
@@ -306,7 +310,12 @@ async function fetchSummary(ticker) {
   } catch (e) {
     if (!FMP_KEY) throw e;
     console.log("Yahoo misslyckades för " + ticker + " (" + (e.message || e) + ") - provar FMP");
-    return await fetchSummaryFMP(ticker);
+    try {
+      return await fetchSummaryFMP(ticker);
+    } catch (e2) {
+      console.log("FMP misslyckades för " + ticker + ": " + (e2.message || e2));
+      throw e2;
+    }
   }
 }
 
