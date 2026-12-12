@@ -78,12 +78,43 @@ function persist() {
 /* ---------- Yahoo-hämtning ---------- */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+/* ---------- Yahoo cookie + crumb (krävs för quoteSummary/fundamentaldata) ---------- */
+let yahooCrumb = null, crumbFetchedAt = 0;
+async function getYahooCrumb(force = false) {
+  // Crumb är giltlig länge; hämta ny högst var 30:e minut eller vid force
+  if (!force && yahooCrumb && (Date.now() - crumbFetchedAt) < 30 * 60 * 1000) return yahooCrumb;
+  try {
+    // Steg 1: hämta cookie från fc.yahoo.com (svarar med 404 men sätter cookie)
+    const c1 = await fetch("https://fc.yahoo.com", { headers: { "User-Agent": UA } });
+    const raw = c1.headers.get("set-cookie") || "";
+    const cookie = raw.split(/,(?=[^;]+=)/).map(s => s.split(";")[0]).join("; ");
+    // Steg 2: hämta crumb med cookien
+    const c2 = await fetch("https://query1.finance.yahoo.com/v1/test/getcrumb", {
+      headers: { "User-Agent": UA, "Cookie": cookie, "Accept": "text/plain" }
+    });
+    if (c2.ok) {
+      const crumb = (await c2.text()).trim();
+      if (crumb && crumb.length < 32 && !crumb.includes("<")) {
+        yahooCrumb = crumb; crumbFetchedAt = Date.now();
+        console.log("Yahoo-crumb hämtad: " + crumb);
+      }
+    }
+  } catch (e) { console.log("Crumb-hämtning misslyckades: " + (e.message || e)); }
+  return yahooCrumb;
+}
+
 async function yahooGet(urlPath, tries = 3) {
   const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
   let lastErr;
   for (let a = 0; a < tries; a++) {
     try {
-      const res = await fetch("https://" + hosts[a % 2] + urlPath, {
+      let p = urlPath;
+      // Lägg till crumb för v10-anrop (fundamentaldata) om det finns
+      if (urlPath.startsWith("/v10/")) {
+        const crumb = await getYahooCrumb(a > 0);
+        if (crumb) p += (p.includes("?") ? "&" : "?") + "crumb=" + encodeURIComponent(crumb);
+      }
+      const res = await fetch("https://" + hosts[a % 2] + p, {
         headers: { "User-Agent": UA, "Accept": "application/json" }
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
