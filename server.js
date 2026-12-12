@@ -5,13 +5,13 @@
    Endpoints:
      GET  /                 → frontend (index.html)
      GET  /api/data         → {lastRun, running, progress, companies:[...]}
-     POST /api/refresh      → startar ny skanning (om ingen pågår)
+     POST  /api/refresh      → startar ny skanning (om ingen pågår)
      GET  /api/company/:t   → detalj inkl. kurshistorik
      GET  /api/fmp-test     → diagnostik: testar FMP stable-API från servern
      GET  /health           → {"ok":true,...}
    Pipeline (vid refresh):
      Fas 1: Yahoo chart (1y) för HELA universumet → tekniska indikatorer + förpoäng
-     Fas 2: Yahoo quoteSummary → fundamentaltal (fallback: FMP stable)
+     Fas 2: Yahoo quoteSummary → fundamentaltal (fallback: FMP stable, ENDAST USA-bolag)
             Urval: topp 30 + de 10 bästa USA-bolagen (FMP:s gratisplan täcker USA)
    Cache/persistens: data.json på disk (överlever omstart inom instansen)
    ============================================================ */
@@ -27,26 +27,16 @@ const SUMMARY_PAUSE_MS = 900;
 const DETAIL_N = 40;                // antal bolag som får fundamentaldatat i fas 2
 const DATA_FILE = path.join(__dirname, "radar_data.json");
 
-/* ---------- PoC-universum (ersätts med 1 145-listan i Beta 1) ---------- */
+/* ---------- PoC-universum: USA-fas (FMP Starter täcker USA) ---------- */
 const POC_TICKERS = [
-  // Sverige
-  "ABB.ST","ATCO-B.ST","ALFA.ST","ALIV-SDB.ST","ASSA-B.ST","AZN.ST","BOL.ST","BURE.ST","CAPETR.ST",
-  "ELUX-B.ST","ENEA.ST","ERIC-B.ST","ESSITY-B.ST","EVO.ST","GETI-B.ST","HEXA-B.ST","HUSQ-B.ST",
-  "INDU-C.ST","INVE-B.ST","KINV-B.ST","LATF-B.ST","NCC-B.ST","NDA-SE.ST","NIBE-B.ST","ORX-B.ST",
-  "SAAB-B.ST","SAND.ST","SCA-B.ST","SEB-A.ST","SKA-B.ST","SKF-B.ST","SSAB-B.ST","SWED-A.ST",
-  "SWMA.ST","TELIA.ST","TREL-B.ST","VOLV-B.ST","SINCH.ST","HM-B.ST","SSHF.ST","MMXD2.ST",
-  "NOTE.ST","TOBII.ST","OPTI.ST","PNDX-B.ST","RAY-B.ST","CORE-M.ST","BEIJ-B.ST","BILI.ST",
-  "EMBRAC-B.ST","EQT.ST","FABG.ST","FMLY-B.ST","HPOL.ST","INSTAL.ST","KLOV-B.ST","MDEV.ST",
-  "MYCR.ST","NAXS.ST","PWR.ST","RROS.ST","SHOT.ST","SOLT.ST","THIN.ST","TREL-B.ST","TRUE1.ST",
-  "VITR.ST","SAGAX-STO.ST","SECITS-B.ST","MORAB.ST","AAK.ST","ACAD.ST","ADDT-B.ST","AFRY.ST",
-  "ALIG.ST","ARCM.ST","COOR.ST","CATE.ST","EMILB.ST","G5EN.ST","IDPEN.ST","LEO-B.ST",
-  // Norden
-  "EQNR.OL","DNB.OL","NHY.OL","YAR.OL","MOWI.OL","TEL.OL","ORK.OL","NEL.OL","AKRBP.OL","BELCO.OL",
-  "NOVO-B.CO","DSV.CO","MAERSK-B.CO","VWS.CO","TRYG.CO","ROCK-B.CO","PNDORA.CO","AMBU.CO","ORSTED.CO","GN.CO",
-  "NESTE.HE","FORTUM.HE","UPM.HE","WRT1V.HE","NOKIA.HE","NDA-FI.HE","CARG1V.HE","OUT1V.HE",
-  // International (TR-24-listan)
-  "VFC","PYPL","SBUX","NKE","MMM","INTC","BA","EL","WBD","PUM.DE","BAYN.DE","ADS.DE","CON.DE",
-  "ZAL.DE","BRBY.L","VOD.L","RR.L","PHIA.AS","TKWY.AS"
+  // USA – TR-24-listan
+  "VFC","PYPL","SBUX","NKE","MMM","INTC","BA","EL","WBD",
+  // USA – turnaround-kandidater i svåra perioder
+  "PFE","CVS","WBA","DG","TGT","F","GM","DIS","NCLH","DAL",
+  "KHC","IFF","HAS","JWN","M","FL","SWK","UA","NFLX","CMCSA",
+  // USA – referensbolag (friska kontroller för jämförelse)
+  "AAPL","MSFT","GOOG","T","VZ","KO","PEP","XOM","CVX","CAT",
+  "DE","HON","GE","LMT","RTX","INTU","ADBE","CSCO","ORCL","IBM"
 ];
 
 /* ---------- State ---------- */
@@ -240,9 +230,7 @@ async function fetchChart(ticker) {
 /* ---------- Fundamentaltal (fas 2) ---------- */
 const FMP_KEY = process.env.FMP_API_KEY || "";
 
-/* Plan C v4: FMP:s nya "stable"-API (legacy /api/v3 stängt för nya gratisnycklar).
-   Rätt basadress: https://financialmodelingprep.com/stable/... (INTE site.financialmodelingprep.com).
-   OBS: gratisplanen täcker främst USA-bolag; nordiska tickers kan ge 403/plan-fel. */
+/* FMP stable-API. OBS: nuvarande plan täcker USA-bolag. */
 async function fmpFetch(url) {
   const res = await fetch(url, { headers: { "Accept": "application/json" } });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -328,7 +316,7 @@ async function fetchSummaryFMP(ticker) {
   const invTrend = (inv0 && inv1) ? (inv0 / inv1 - 1) * 100 : null;
   const debtTrend = (debt0 && debt1) ? (debt0 / debt1 - 1) * 100 : null;
 
-  // Analytikerriktkurser ingår ej i FMP:s gratisplan - lämnas null (visas ej i UI)
+  // Analytikerriktkurser ingår ej i FMP:s planer under Premium - lämnas null (visas ej i UI)
   return { ps, evs, pe, solidity, cr, ocfFlag, gmTrend, omTrend, invTrend, debtTrend,
            analystTarget: null, analystCount: null, recKey: null, recMean: null, roaPct };
 }
@@ -337,8 +325,9 @@ async function fetchSummary(ticker) {
   try {
     return await fetchSummaryYahoo(ticker);
   } catch (e) {
-    if (!FMP_KEY) throw e;
-    console.log("Yahoo misslyckades för " + ticker + " (" + (e.message || e) + ") - provar FMP");
+    // FMP-planen täcker USA-bolag – spara kvot genom att bara anropa FMP för USA-tickers
+    if (!FMP_KEY || ticker.includes(".")) throw e;
+    console.log("Yahoo misslyckades för " + ticker + " (" + (e.message || e) + ") - provar FMP (USA-bolag)");
     try {
       return await fetchSummaryFMP(ticker);
     } catch (e2) {
@@ -447,7 +436,7 @@ async function runPipeline() {
     phase1.sort((a, b) => pre(b) - pre(a));
 
     // Fas 2: fundamentaldatat för de bästa
-    // Urval: topp 30 + de 10 bästa USA-bolagen utanför topp 30 (FMP:s gratisplan täcker USA)
+    // Urval: topp 30 + de 10 bästa USA-bolagen utanför topp 30
     const isUS = t => !t.includes(".");
     const top = phase1.slice(0, 30);
     const usExtra = phase1.filter(r => isUS(r.ticker) && !top.includes(r)).slice(0, 10);
@@ -501,7 +490,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (u.pathname === "/api/fmp-test") {
-    /* Diagnostik: testar FMP stable-API från servern (ersätter Shell som kräver betalplan) */
+    /* Diagnostik: testar FMP stable-API från servern */
     if (!FMP_KEY) { sendJSON(res, 200, { ok: false, error: "FMP_API_KEY saknas i miljövariabler" }); return; }
     const url = "https://financialmodelingprep.com/stable/quote?symbol=AAPL&apikey=" + encodeURIComponent(FMP_KEY);
     try {
