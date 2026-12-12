@@ -238,66 +238,92 @@ async function fetchChart(ticker) {
 /* ---------- Fundamentaltal (fas 2) ---------- */
 const FMP_KEY = process.env.FMP_API_KEY || "";
 
-async function fmpGet(urlPath, tries = 2) {
-  let lastErr;
-  for (let a = 0; a < tries; a++) {
-    try {
-      const res = await fetch("https://financialmodelingprep.com" + urlPath + (urlPath.includes("?") ? "&" : "?") + "apikey=" + encodeURIComponent(FMP_KEY), {
-        headers: { "Accept": "application/json" }
-      });
-      if (!res.ok) throw new Error("FMP HTTP " + res.status);
-      const j = await res.json();
-      if (j && !Array.isArray(j) && j.Error) throw new Error("FMP fel: " + JSON.stringify(j).slice(0, 100));
-      return j;
-    } catch (e) { lastErr = e; await sleep(700); }
-  }
-  throw lastErr;
+/* Plan C v3: FMP:s nya "stable"-API (legacy /api/v3 stängt för nya gratisnycklar) */
+async function fmpFetch(url) {
+  const res = await fetch(url, { headers: { "Accept": "application/json" } });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const j = await res.json();
+  if (j && !Array.isArray(j) && j["Error Message"]) throw new Error(String(j["Error Message"]).slice(0, 90));
+  return j;
 }
 
-/* Plan C: fundamentaldata via FMP när Yahoo nekar (moln-IP) */
+async function fmpTry(candidates, ticker, label) {
+  let lastErr = null;
+  for (const c of candidates) {
+    const url = c.replace("{S}", encodeURIComponent(ticker))
+      .replace("{K}", encodeURIComponent(FMP_KEY))
+      .replace("&?", "?"); // skydd om symbol-param var först
+    try {
+      const j = await fmpFetch(url);
+      const arr = Array.isArray(j) ? j : [j];
+      if (arr.length && arr[0]) {
+        console.log("FMP-källa " + label + ": " + c.split("?")[0]);
+        return arr;
+      }
+      lastErr = new Error("tomt svar");
+    } catch (e) { lastErr = e; }
+  }
+  console.log("FMP " + label + " misslyckades för " + ticker + ": " + (lastErr && lastErr.message || lastErr));
+  return [];
+}
+
 async function fetchSummaryFMP(ticker) {
   if (!FMP_KEY) throw new Error("FMP_API_KEY saknas");
-  const base = "/api/v3/";
-  const [quoteA, ratiosA, keyA, bsA, incA] = await Promise.all([
-    fmpGet(base + "quote/" + encodeURIComponent(ticker)),
-    fmpGet(base + "ratios-ttm/" + encodeURIComponent(ticker)),
-    fmpGet(base + "key-metrics-ttm/" + encodeURIComponent(ticker)),
-    fmpGet(base + "balance-sheet-statement/" + encodeURIComponent(ticker) + "?limit=2"),
-    fmpGet(base + "income-statement/" + encodeURIComponent(ticker) + "?limit=2")
+  const [quoteA, raA, kmA, bsA, incA] = await Promise.all([
+    fmpTry(["https://site.financialmodelingprep.com/stable/quote?symbol={S}&apikey={K}",
+            "https://financialmodelingprep.com/api/v3/quote/{S}?apikey={K}"], ticker, "quote"),
+    fmpTry(["https://site.financialmodelingprep.com/stable/ratios-ttm?symbol={S}&apikey={K}",
+            "https://site.financialmodelingprep.com/stable/ratios?symbol={S}&apikey={K}",
+            "https://financialmodelingprep.com/api/v3/ratios-ttm/{S}?apikey={K}"], ticker, "ratios"),
+    fmpTry(["https://site.financialmodelingprep.com/stable/key-metrics-ttm?symbol={S}&apikey={K}",
+            "https://site.financialmodelingprep.com/stable/key-metrics?symbol={S}&apikey={K}",
+            "https://financialmodelingprep.com/api/v3/key-metrics-ttm/{S}?apikey={K}"], ticker, "key-metrics"),
+    fmpTry(["https://site.financialmodelingprep.com/stable/balance-sheet-statement?symbol={S}&period=annual&limit=2&apikey={K}",
+            "https://financialmodelingprep.com/api/v3/balance-sheet-statement/{S}?limit=2&apikey={K}"], ticker, "balans"),
+    fmpTry(["https://site.financialmodelingprep.com/stable/income-statement?symbol={S}&period=annual&limit=2&apikey={K}",
+            "https://financialmodelingprep.com/api/v3/income-statement/{S}?limit=2&apikey={K}"], ticker, "resultat")
   ]);
-  const q = (Array.isArray(quoteA) ? quoteA[0] : quoteA) || {};
-  const ra = (Array.isArray(ratiosA) ? ratiosA[0] : ratiosA) || {};
-  const km = (Array.isArray(keyA) ? keyA[0] : keyA) || {};
-  const bs = (Array.isArray(bsA) ? bsA : [bsA]).filter(Boolean);
-  const inc = (Array.isArray(incA) ? incA : [incA]).filter(Boolean);
+  const q = quoteA[0] || {};
+  const ra = raA[0] || {};
+  const km = kmA[0] || {};
+  const bs = bsA.filter(Boolean);
+  const inc = incA.filter(Boolean);
 
-  // Tolerant: duger om vi fått något alls; logga annars orsaken
   if (!q.symbol && !ra.symbol && !km.symbol && !bs.length && !inc.length) {
     throw new Error("FMP tomt svar (ticker-format eller plan?)");
   }
 
-  const ps = ra.priceToSalesRatioTTM ?? km.priceToSalesRatioTTM ?? null;
-  const evs = ra.evToSalesRatioTTM ?? km.evToSalesRatioTTM ?? null;
-  const pe = q.peRatio ?? ra.peRatioTTM ?? null;
-  const cr = ra.currentRatioTTM ?? km.currentRatioTTM ?? null;
-  const roaPct = (ra.returnOnAssetsTTM ?? km.roaTTM) != null ? (ra.returnOnAssetsTTM ?? km.roaTTM) * 100 : null;
+  // Tolerant fältval: hanterar bade camelCase och snake_case samt TTM/varianter
+  const pick = (o, keys) => { for (const k of keys) if (o && o[k] != null) return o[k]; return null; };
+  const ps = pick(ra, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm", "priceToSalesRatio"])
+          ?? pick(km, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm", "priceToSalesRatio"]);
+  const evs = pick(ra, ["evToSalesRatioTTM", "ev_to_sales_ratio_ttm", "evToSalesRatio"])
+           ?? pick(km, ["evToSalesRatioTTM", "ev_to_sales_ratio_ttm", "evToSalesRatio"]);
+  const pe = pick(q, ["peRatio", "pe_ratio"]) ?? pick(ra, ["peRatioTTM", "pe_ratio_ttm"]);
+  const cr = pick(ra, ["currentRatioTTM", "current_ratio_ttm", "currentRatio"])
+          ?? pick(km, ["currentRatioTTM", "current_ratio_ttm"]);
+  const roaRaw = pick(ra, ["returnOnAssetsTTM", "return_on_assets_ttm"])
+              ?? pick(km, ["roaTTM", "roa_ttm", "returnOnAssetsTTM"]);
+  const roaPct = roaRaw != null ? roaRaw * 100 : null;
 
   const b0 = bs[0] || {};            // FMP listar senaste först
   const b1 = bs[1] || {};
-  const eq0 = b0.totalStockholdersEquity ?? null;
-  const ta0 = b0.totalAssets ?? null;
+  const eq0 = pick(b0, ["totalStockholdersEquity", "total_stockholders_equity", "totalEquity"]);
+  const ta0 = pick(b0, ["totalAssets", "total_assets"]);
   const solidity = (eq0 != null && ta0) ? (eq0 / ta0) * 100 : null;
 
-  const fcf = km.freeCashFlowTTM ?? null;
+  const fcf = pick(km, ["freeCashFlowTTM", "free_cash_flow_ttm"]);
   const ocfFlag = fcf == null ? null : (fcf > 0 ? "positive" : "negative");
 
-  const gm = x => (x.revenue > 0 && x.grossProfit != null) ? x.grossProfit / x.revenue : null;
-  const om = x => (x.revenue > 0 && x.operatingIncome != null) ? x.operatingIncome / x.revenue : null;
+  const gm = x => { const r = pick(x, ["revenue"]), gp = pick(x, ["grossProfit", "gross_profit"]); return (r > 0 && gp != null) ? gp / r : null; };
+  const om = x => { const r = pick(x, ["revenue"]), oi = pick(x, ["operatingIncome", "operating_income"]); return (r > 0 && oi != null) ? oi / r : null; };
   const gmTrend = (inc.length >= 2 && gm(inc[0]) != null && gm(inc[1]) != null) ? (gm(inc[0]) - gm(inc[1])) * 100 : null;
   const omTrend = (inc.length >= 2 && om(inc[0]) != null && om(inc[1]) != null) ? (om(inc[0]) - om(inc[1])) * 100 : null;
 
-  const invTrend = (b0.inventory && b1.inventory) ? (b0.inventory / b1.inventory - 1) * 100 : null;
-  const debtTrend = (b0.totalDebt && b1.totalDebt) ? (b0.totalDebt / b1.totalDebt - 1) * 100 : null;
+  const inv0 = pick(b0, ["inventory", "inventories"]), inv1 = pick(b1, ["inventory", "inventories"]);
+  const debt0 = pick(b0, ["totalDebt", "total_debt"]), debt1 = pick(b1, ["totalDebt", "total_debt"]);
+  const invTrend = (inv0 && inv1) ? (inv0 / inv1 - 1) * 100 : null;
+  const debtTrend = (debt0 && debt1) ? (debt0 / debt1 - 1) * 100 : null;
 
   // Analytikerriktkurser ingår ej i FMP:s gratisplan - lämnas null (visas ej i UI)
   return { ps, evs, pe, solidity, cr, ocfFlag, gmTrend, omTrend, invTrend, debtTrend,
