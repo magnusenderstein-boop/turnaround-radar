@@ -236,7 +236,81 @@ async function fetchChart(ticker) {
 }
 
 /* ---------- Fundamentaltal (fas 2) ---------- */
+const FMP_KEY = process.env.FMP_API_KEY || "";
+
+async function fmpGet(urlPath, tries = 2) {
+  let lastErr;
+  for (let a = 0; a < tries; a++) {
+    try {
+      const res = await fetch("https://financialmodelingprep.com" + urlPath + (urlPath.includes("?") ? "&" : "?") + "apikey=" + encodeURIComponent(FMP_KEY), {
+        headers: { "Accept": "application/json" }
+      });
+      if (!res.ok) throw new Error("FMP HTTP " + res.status);
+      const j = await res.json();
+      if (Array.isArray(j) && j.length && j[0] && !j[0].Error) return j;
+      if (j && !Array.isArray(j) && !j.Error) return j;
+      throw new Error("FMP tomt/fel: " + JSON.stringify(j).slice(0, 80));
+    } catch (e) { lastErr = e; await sleep(700); }
+  }
+  throw lastErr;
+}
+
+/* Plan C: fundamentaldata via FMP när Yahoo nekar (moln-IP) */
+async function fetchSummaryFMP(ticker) {
+  if (!FMP_KEY) throw new Error("FMP_API_KEY saknas");
+  const base = "/api/v3/";
+  const [quoteA, ratiosA, keyA, bsA, incA] = await Promise.all([
+    fmpGet(base + "quote/" + encodeURIComponent(ticker)),
+    fmpGet(base + "ratios-ttm/" + encodeURIComponent(ticker)),
+    fmpGet(base + "key-metrics-ttm/" + encodeURIComponent(ticker)),
+    fmpGet(base + "balance-sheet-statement/" + encodeURIComponent(ticker) + "?limit=2"),
+    fmpGet(base + "income-statement/" + encodeURIComponent(ticker) + "?limit=2")
+  ]);
+  const q = (Array.isArray(quoteA) ? quoteA[0] : quoteA) || {};
+  const ra = (Array.isArray(ratiosA) ? ratiosA[0] : ratiosA) || {};
+  const km = (Array.isArray(keyA) ? keyA[0] : keyA) || {};
+  const bs = (Array.isArray(bsA) ? bsA : [bsA]).filter(Boolean);
+  const inc = (Array.isArray(incA) ? incA : [incA]).filter(Boolean);
+
+  const ps = ra.priceToSalesRatioTTM ?? km.priceToSalesRatioTTM ?? null;
+  const evs = ra.evToSalesRatioTTM ?? km.evToSalesRatioTTM ?? null;
+  const pe = q.peRatio ?? ra.peRatioTTM ?? null;
+  const cr = ra.currentRatioTTM ?? km.currentRatioTTM ?? null;
+  const roaPct = (ra.returnOnAssetsTTM ?? km.roaTTM) != null ? (ra.returnOnAssetsTTM ?? km.roaTTM) * 100 : null;
+
+  const b0 = bs[0] || {};            // FMP listar senaste först
+  const b1 = bs[1] || {};
+  const eq0 = b0.totalStockholdersEquity ?? null;
+  const ta0 = b0.totalAssets ?? null;
+  const solidity = (eq0 != null && ta0) ? (eq0 / ta0) * 100 : null;
+
+  const fcf = km.freeCashFlowTTM ?? null;
+  const ocfFlag = fcf == null ? null : (fcf > 0 ? "positive" : "negative");
+
+  const gm = x => (x.revenue > 0 && x.grossProfit != null) ? x.grossProfit / x.revenue : null;
+  const om = x => (x.revenue > 0 && x.operatingIncome != null) ? x.operatingIncome / x.revenue : null;
+  const gmTrend = (inc.length >= 2 && gm(inc[0]) != null && gm(inc[1]) != null) ? (gm(inc[0]) - gm(inc[1])) * 100 : null;
+  const omTrend = (inc.length >= 2 && om(inc[0]) != null && om(inc[1]) != null) ? (om(inc[0]) - om(inc[1])) * 100 : null;
+
+  const invTrend = (b0.inventory && b1.inventory) ? (b0.inventory / b1.inventory - 1) * 100 : null;
+  const debtTrend = (b0.totalDebt && b1.totalDebt) ? (b0.totalDebt / b1.totalDebt - 1) * 100 : null;
+
+  // Analytikerriktkurser ingår ej i FMP:s gratisplan - lämnas null (visas ej i UI)
+  return { ps, evs, pe, solidity, cr, ocfFlag, gmTrend, omTrend, invTrend, debtTrend,
+           analystTarget: null, analystCount: null, recKey: null, recMean: null, roaPct };
+}
+
 async function fetchSummary(ticker) {
+  try {
+    return await fetchSummaryYahoo(ticker);
+  } catch (e) {
+    if (!FMP_KEY) throw e;
+    console.log("Yahoo misslyckades för " + ticker + " (" + (e.message || e) + ") - provar FMP");
+    return await fetchSummaryFMP(ticker);
+  }
+}
+
+async function fetchSummaryYahoo(ticker) {
   const mods = "summaryDetail,defaultKeyStatistics,financialData,incomeStatementHistory,balanceSheetHistory,cashflowStatementHistory";
   const j = await yahooGet("/v10/finance/quoteSummary/" + encodeURIComponent(ticker) + "?modules=" + mods);
   const r = j.quoteSummary && j.quoteSummary.result && j.quoteSummary.result[0];
