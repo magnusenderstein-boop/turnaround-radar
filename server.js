@@ -7,10 +7,12 @@
      GET  /api/data         → {lastRun, running, progress, companies:[...]}
      POST /api/refresh      → startar ny skanning (om ingen pågår)
      GET  /api/company/:t   → detalj inkl. kurshistorik
+     GET  /api/fmp-test     → diagnostik: testar FMP stable-API från servern
      GET  /health           → {"ok":true,...}
    Pipeline (vid refresh):
      Fas 1: Yahoo chart (1y) för HELA universumet → tekniska indikatorer + förpoäng
-     Fas 2: Yahoo quoteSummary för de N bästa → fundamentaltal (fallback: FMP stable)
+     Fas 2: Yahoo quoteSummary → fundamentaltal (fallback: FMP stable)
+            Urval: topp 30 + de 10 bästa USA-bolagen (FMP:s gratisplan täcker USA)
    Cache/persistens: data.json på disk (överlever omstart inom instansen)
    ============================================================ */
 "use strict";
@@ -34,7 +36,7 @@ const POC_TICKERS = [
   "SAAB-B.ST","SAND.ST","SCA-B.ST","SEB-A.ST","SKA-B.ST","SKF-B.ST","SSAB-B.ST","SWED-A.ST",
   "SWMA.ST","TELIA.ST","TREL-B.ST","VOLV-B.ST","SINCH.ST","HM-B.ST","SSHF.ST","MMXD2.ST",
   "NOTE.ST","TOBII.ST","OPTI.ST","PNDX-B.ST","RAY-B.ST","CORE-M.ST","BEIJ-B.ST","BILI.ST",
-  "EMBRAC-B.ST","EQT.ST","FABG.ST","FMLY-B.ST","HPOL-B.ST","INSTAL.ST","KLOV-B.ST","MDEV.ST",
+  "EMBRAC-B.ST","EQT.ST","FABG.ST","FMLY-B.ST","HPOL.ST","INSTAL.ST","KLOV-B.ST","MDEV.ST",
   "MYCR.ST","NAXS.ST","PWR.ST","RROS.ST","SHOT.ST","SOLT.ST","THIN.ST","TREL-B.ST","TRUE1.ST",
   "VITR.ST","SAGAX-STO.ST","SECITS-B.ST","MORAB.ST","AAK.ST","ACAD.ST","ADDT-B.ST","AFRY.ST",
   "ALIG.ST","ARCM.ST","COOR.ST","CATE.ST","EMILB.ST","G5EN.ST","IDPEN.ST","LEO-B.ST",
@@ -445,7 +447,11 @@ async function runPipeline() {
     phase1.sort((a, b) => pre(b) - pre(a));
 
     // Fas 2: fundamentaldatat för de bästa
-    const detail = phase1.slice(0, DETAIL_N);
+    // Urval: topp 30 + de 10 bästa USA-bolagen utanför topp 30 (FMP:s gratisplan täcker USA)
+    const isUS = t => !t.includes(".");
+    const top = phase1.slice(0, 30);
+    const usExtra = phase1.filter(r => isUS(r.ticker) && !top.includes(r)).slice(0, 10);
+    const detail = top.concat(usExtra);
     state.progress = { phase: 2, done: 0, total: detail.length, label: "Fas 2: fundamentaldatat" };
     for (let i = 0; i < detail.length; i++) {
       const rec = detail[i];
@@ -491,6 +497,19 @@ const server = http.createServer(async (req, res) => {
       res.end(fs.readFileSync(path.join(__dirname, "index.html")));
     } catch (e) {
       res.writeHead(500, { "Content-Type": "text/plain" }); res.end("index.html saknas");
+    }
+    return;
+  }
+  if (u.pathname === "/api/fmp-test") {
+    /* Diagnostik: testar FMP stable-API från servern (ersätter Shell som kräver betalplan) */
+    if (!FMP_KEY) { sendJSON(res, 200, { ok: false, error: "FMP_API_KEY saknas i miljövariabler" }); return; }
+    const url = "https://financialmodelingprep.com/stable/quote?symbol=AAPL&apikey=" + encodeURIComponent(FMP_KEY);
+    try {
+      const r = await fetch(url, { headers: { "Accept": "application/json" } });
+      const text = await r.text();
+      sendJSON(res, 200, { ok: r.ok, httpStatus: r.status, bodyPreview: text.slice(0, 300) });
+    } catch (e) {
+      sendJSON(res, 200, { ok: false, error: e.message || String(e) });
     }
     return;
   }
