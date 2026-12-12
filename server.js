@@ -1,19 +1,14 @@
 #!/usr/bin/env node
 /* ============================================================
    TURNAROUND RADAR v3 – PoC-server
-   Node utan externa paket. Kör: node server.js  (PORT sätts av Render)
    Endpoints:
      GET  /                 → frontend (index.html)
      GET  /api/data         → {lastRun, running, progress, companies:[...]}
-     POST  /api/refresh      → startar ny skanning (om ingen pågår)
+     POST /api/refresh      → startar ny skanning (om ingen pågår)
      GET  /api/company/:t   → detalj inkl. kurshistorik
      GET  /api/fmp-test     → diagnostik: testar FMP stable-API från servern
+     POST /api/import       → tar emot data från lokala insamlaren (X-Import-Key)
      GET  /health           → {"ok":true,...}
-   Pipeline (vid refresh):
-     Fas 1: Yahoo chart (1y) för HELA universumet → tekniska indikatorer + förpoäng
-     Fas 2: Yahoo quoteSummary → fundamentaltal (fallback: FMP stable, ENDAST USA-bolag)
-            Urval: topp 30 + de 10 bästa USA-bolagen (FMP:s gratisplan täcker USA)
-   Cache/persistens: data.json på disk (överlever omstart inom instansen)
    ============================================================ */
 "use strict";
 const http = require("http");
@@ -22,9 +17,9 @@ const path = require("path");
 
 const PORT = process.env.PORT || 3000;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-const CHART_PAUSE_MS = 320;        // artighet mot Yahoo
+const CHART_PAUSE_MS = 320;
 const SUMMARY_PAUSE_MS = 900;
-const DETAIL_N = 40;                // antal bolag som får fundamentaldatat i fas 2
+const DETAIL_N = 40;
 const DATA_FILE = path.join(__dirname, "radar_data.json");
 
 /* ---------- PoC-universum: USA-fas (FMP Starter täcker USA) ---------- */
@@ -41,7 +36,7 @@ const POC_TICKERS = [
 
 /* ---------- State ---------- */
 const state = {
-  companies: new Map(),   // ticker -> record
+  companies: new Map(),
   running: false,
   progress: {phase: 0, done: 0, total: 0, label: ""},
   lastRun: null,
@@ -67,18 +62,15 @@ function persist() {
   } catch (e) { console.warn("Persistens misslyckades:", e.message); }
 }
 
-/* ---------- Yahoo-hämtning ---------- */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-/* ---------- Yahoo cookie + crumb (krävs för quoteSummary/fundamentaldata) ---------- */
+/* ---------- Yahoo cookie + crumb ---------- */
 let yahooCrumb = null, yahooCookie = null, crumbFetchedAt = 0;
 async function getYahooCrumb(force = false) {
-  // Crumb är giltlig länge; hämta ny högst var 30:e minut eller vid force
   if (!force && yahooCrumb && (Date.now() - crumbFetchedAt) < 30 * 60 * 1000) return yahooCrumb;
   const cookieUrls = ["https://fc.yahoo.com", "https://finance.yahoo.com/quote/%5EOMX/", "https://finance.yahoo.com"];
   for (const cu of cookieUrls) {
     try {
-      // Steg 1: hämta cookie
       const c1 = await fetch(cu, { headers: { "User-Agent": UA }, redirect: "follow" });
       const setCookies = [];
       try {
@@ -92,7 +84,6 @@ async function getYahooCrumb(force = false) {
       }
       const cookie = [...new Set(setCookies)].join("; ");
       if (cookie) yahooCookie = cookie;
-      // Steg 2: hämta crumb med (ev.) cookien
       const c2 = await fetch("https://query1.finance.yahoo.com/v1/test/getcrumb", {
         headers: { "User-Agent": UA, "Cookie": yahooCookie || cookie || "", "Accept": "*/*" }
       });
@@ -104,7 +95,6 @@ async function getYahooCrumb(force = false) {
           console.log("Yahoo-crumb hämtad: " + crumb);
           return yahooCrumb;
         }
-        console.log("Crumb-svar ogiltigt: " + crumb.slice(0, 80));
       }
     } catch (e) { console.log("Crumb-försök via " + cu + " misslyckades: " + (e.message || e)); }
   }
@@ -117,7 +107,6 @@ async function yahooGet(urlPath, tries = 3) {
   for (let a = 0; a < tries; a++) {
     try {
       let p = urlPath;
-      // Lägg till crumb för v10-anrop (fundamentaldata) om det finns
       if (urlPath.startsWith("/v10/")) {
         const crumb = await getYahooCrumb(a > 0);
         if (crumb) p += (p.includes("?") ? "&" : "?") + "crumb=" + encodeURIComponent(crumb);
@@ -172,7 +161,6 @@ async function fetchChart(ticker) {
   const ref = d => closes.length > d ? closes[n - 1 - d] : closes[0];
   const mom = d => (px / ref(Math.min(d, n)) - 1) * 100;
 
-  // RSI14
   let gains = 0, losses = 0;
   for (let i = n - 14; i < n; i++) { if (i > 0) { const ch = closes[i] - closes[i - 1]; ch > 0 ? gains += ch : losses -= ch; } }
   const rsi14 = losses === 0 ? 100 : 100 - 100 / (1 + (gains / 14) / (losses / 14));
@@ -180,12 +168,10 @@ async function fetchChart(ticker) {
   const ma50 = sma(closes, 50)[n - 1];
   const ma200 = sma(closes, Math.min(200, n))[n - 1];
   const e9 = ema(closes, 9), e21 = ema(closes, 21), e50 = ema(closes, 50);
-  // EMA9 bottnar/vänder: stigande senaste 3 stegen eller över EMA21
   const ema9Turning = e9[n - 1] > e9[n - 3] || e9[n - 1] > e21[n - 1];
   const aboveMA50 = px > ma50 && px > e21[n - 1];
   const distMA200 = ma200 ? (px / ma200 - 1) * 100 : null;
 
-  // Bollinger %B (20)
   const s20 = sma(closes, 20);
   const m20 = s20[n - 1];
   let sd20 = 0;
@@ -193,7 +179,6 @@ async function fetchChart(ticker) {
   sd20 = Math.sqrt(sd20 / 20);
   const bbPctB = sd20 > 0 ? ((px - (m20 - 2 * sd20)) / (4 * sd20)) : 0.5;
 
-  // CMF20 + volymackumulation
   let cmf = 0;
   if (vols.length >= n && n >= 20) {
     let mfvSum = 0, volSum = 0;
@@ -230,7 +215,6 @@ async function fetchChart(ticker) {
 /* ---------- Fundamentaltal (fas 2) ---------- */
 const FMP_KEY = process.env.FMP_API_KEY || "";
 
-/* FMP stable-API. OBS: nuvarande plan täcker USA-bolag. */
 async function fmpFetch(url) {
   const res = await fetch(url, { headers: { "Accept": "application/json" } });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -261,18 +245,11 @@ async function fmpTry(candidates, ticker, label) {
 async function fetchSummaryFMP(ticker) {
   if (!FMP_KEY) throw new Error("FMP_API_KEY saknas");
   const [quoteA, raA, kmA, bsA, incA] = await Promise.all([
-    fmpTry(["https://financialmodelingprep.com/stable/quote?symbol={S}&apikey={K}",
-            "https://financialmodelingprep.com/api/v3/quote/{S}?apikey={K}"], ticker, "quote"),
-    fmpTry(["https://financialmodelingprep.com/stable/ratios-ttm?symbol={S}&apikey={K}",
-            "https://financialmodelingprep.com/stable/ratios?symbol={S}&apikey={K}",
-            "https://financialmodelingprep.com/api/v3/ratios-ttm/{S}?apikey={K}"], ticker, "ratios"),
-    fmpTry(["https://financialmodelingprep.com/stable/key-metrics-ttm?symbol={S}&apikey={K}",
-            "https://financialmodelingprep.com/stable/key-metrics?symbol={S}&apikey={K}",
-            "https://financialmodelingprep.com/api/v3/key-metrics-ttm/{S}?apikey={K}"], ticker, "key-metrics"),
-    fmpTry(["https://financialmodelingprep.com/stable/balance-sheet-statement?symbol={S}&period=annual&limit=2&apikey={K}",
-            "https://financialmodelingprep.com/api/v3/balance-sheet-statement/{S}?limit=2&apikey={K}"], ticker, "balans"),
-    fmpTry(["https://financialmodelingprep.com/stable/income-statement?symbol={S}&period=annual&limit=2&apikey={K}",
-            "https://financialmodelingprep.com/api/v3/income-statement/{S}?limit=2&apikey={K}"], ticker, "resultat")
+    fmpTry(["https://financialmodelingprep.com/stable/quote?symbol={S}&apikey={K}"], ticker, "quote"),
+    fmpTry(["https://financialmodelingprep.com/stable/ratios-ttm?symbol={S}&apikey={K}"], ticker, "ratios"),
+    fmpTry(["https://financialmodelingprep.com/stable/key-metrics-ttm?symbol={S}&apikey={K}"], ticker, "key-metrics"),
+    fmpTry(["https://financialmodelingprep.com/stable/balance-sheet-statement?symbol={S}&period=annual&limit=2&apikey={K}"], ticker, "balans"),
+    fmpTry(["https://financialmodelingprep.com/stable/income-statement?symbol={S}&period=annual&limit=2&apikey={K}"], ticker, "resultat")
   ]);
   const q = quoteA[0] || {};
   const ra = raA[0] || {};
@@ -281,23 +258,22 @@ async function fetchSummaryFMP(ticker) {
   const inc = incA.filter(Boolean);
 
   if (!q.symbol && !ra.symbol && !km.symbol && !bs.length && !inc.length) {
-    throw new Error("FMP tomt svar (ticker-format eller plan?)");
+    throw new Error("FMP tomt svar");
   }
 
-  // Tolerant fältval: hanterar både camelCase och snake_case samt TTM/varianter
   const pick = (o, keys) => { for (const k of keys) if (o && o[k] != null) return o[k]; return null; };
   const ps = pick(ra, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm", "priceToSalesRatio"])
-          ?? pick(km, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm", "priceToSalesRatio"]);
+          ?? pick(km, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm"]);
   const evs = pick(ra, ["evToSalesRatioTTM", "ev_to_sales_ratio_ttm", "evToSalesRatio"])
-           ?? pick(km, ["evToSalesRatioTTM", "ev_to_sales_ratio_ttm", "evToSalesRatio"]);
-  const pe = pick(q, ["peRatio", "pe_ratio"]) ?? pick(ra, ["peRatioTTM", "pe_ratio_ttm"]);
+           ?? pick(km, ["evToSalesRatioTTM", "ev_to_sales_ratio_ttm"]);
+  const pe = pick(q, ["peRatio", "pe_ratio"]);
   const cr = pick(ra, ["currentRatioTTM", "current_ratio_ttm", "currentRatio"])
           ?? pick(km, ["currentRatioTTM", "current_ratio_ttm"]);
   const roaRaw = pick(ra, ["returnOnAssetsTTM", "return_on_assets_ttm"])
-              ?? pick(km, ["roaTTM", "roa_ttm", "returnOnAssetsTTM"]);
+              ?? pick(km, ["roaTTM", "roa_ttm"]);
   const roaPct = roaRaw != null ? roaRaw * 100 : null;
 
-  const b0 = bs[0] || {};            // FMP listar senaste först
+  const b0 = bs[0] || {};
   const b1 = bs[1] || {};
   const eq0 = pick(b0, ["totalStockholdersEquity", "total_stockholders_equity", "totalEquity"]);
   const ta0 = pick(b0, ["totalAssets", "total_assets"]);
@@ -316,7 +292,6 @@ async function fetchSummaryFMP(ticker) {
   const invTrend = (inv0 && inv1) ? (inv0 / inv1 - 1) * 100 : null;
   const debtTrend = (debt0 && debt1) ? (debt0 / debt1 - 1) * 100 : null;
 
-  // Analytikerriktkurser ingår ej i FMP:s planer under Premium - lämnas null (visas ej i UI)
   return { ps, evs, pe, solidity, cr, ocfFlag, gmTrend, omTrend, invTrend, debtTrend,
            analystTarget: null, analystCount: null, recKey: null, recMean: null, roaPct };
 }
@@ -325,7 +300,6 @@ async function fetchSummary(ticker) {
   try {
     return await fetchSummaryYahoo(ticker);
   } catch (e) {
-    // FMP-planen täcker USA-bolag – spara kvot genom att bara anropa FMP för USA-tickers
     if (!FMP_KEY || ticker.includes(".")) throw e;
     console.log("Yahoo misslyckades för " + ticker + " (" + (e.message || e) + ") - provar FMP (USA-bolag)");
     try {
@@ -345,7 +319,6 @@ async function fetchSummaryYahoo(ticker) {
   const sd = r.summaryDetail || {}, ks = r.defaultKeyStatistics || {}, fd = r.financialData || {};
   const inc = (r.incomeStatementHistory && r.incomeStatementHistory.incomeStatementHistory) || [];
   const bs = (r.balanceSheetHistory && r.balanceSheetHistory.balanceSheetStatements) || [];
-  const cf = (r.cashflowStatementHistory && r.cashflowStatementHistory.cashflowStatement) || [];
   const gv = (o, k) => { const v = o && o[k]; return (v == null) ? null : (v.raw !== undefined ? v.raw : v); };
 
   const ps = gv(fd, "priceToSalesTrailing12Months") ?? gv(sd, "priceToSalesTrailing12Months");
@@ -356,7 +329,6 @@ async function fetchSummaryYahoo(ticker) {
   const pe = gv(sd, "trailingPE") ?? gv(ks, "trailingPE");
   const roaPct = gv(fd, "returnOnAssets") != null ? gv(fd, "returnOnAssets") * 100 : null;
 
-  // Soliditet (eget kapital / totala tillgångar) senaste året
   const b0 = bs[bs.length - 1] || {};
   const eq0 = b0.totalStockholderEquity ? b0.totalStockholderEquity.raw : null;
   const ta0 = b0.totalAssets ? b0.totalAssets.raw : null;
@@ -366,13 +338,12 @@ async function fetchSummaryYahoo(ticker) {
   const ocfRaw = gv(fd, "operatingCashflow");
   const ocfFlag = ocfRaw == null ? null : (ocfRaw > 0 ? "positive" : "negative");
 
-  // Marginaltrender (senaste två räkenskapsåren)
   const marg = arr => {
     const v = arr.map(x => {
       const num = x.totalRevenue && x.totalRevenue.raw, prof = x.grossProfit && x.grossProfit.raw;
       return (num > 0 && prof != null) ? prof / num : null;
     }).filter(v => v != null);
-    return v.length >= 2 ? (v[v.length - 1] - v[v.length - 2]) * 100 : null; // procentenheter
+    return v.length >= 2 ? (v[v.length - 1] - v[v.length - 2]) * 100 : null;
   };
   const gmTrend = marg(inc);
   const omTrendArr = inc.map(x => {
@@ -381,7 +352,6 @@ async function fetchSummaryYahoo(ticker) {
   }).filter(v => v != null);
   const omTrend = omTrendArr.length >= 2 ? (omTrendArr[omTrendArr.length - 1] - omTrendArr[omTrendArr.length - 2]) * 100 : null;
 
-  // Varulager/skuldtrend
   const invTrend = (() => {
     const v = bs.map(x => x.inventory ? x.inventory.raw : null).filter(Boolean);
     return v.length >= 2 ? (v[v.length - 1] / v[v.length - 2] - 1) * 100 : null;
@@ -391,7 +361,6 @@ async function fetchSummaryYahoo(ticker) {
     return v.length >= 2 ? (v[v.length - 1] / v[v.length - 2] - 1) * 100 : null;
   })();
 
-  // Analytiker
   const analystTarget = gv(fd, "targetMeanPrice");
   const analystCount = gv(fd, "numberOfAnalystOpinions");
   const recKey = gv(fd, "recommendationKey");
@@ -408,7 +377,6 @@ async function runPipeline() {
   state.errors = [];
   const t0 = Date.now();
   try {
-    // Fas 1: chart för alla
     state.progress = { phase: 1, done: 0, total: POC_TICKERS.length, label: "Fas 1: teknisk hämtning" };
     const phase1 = [];
     for (let i = 0; i < POC_TICKERS.length; i++) {
@@ -423,7 +391,6 @@ async function runPipeline() {
       }
       if (i < POC_TICKERS.length - 1) await sleep(CHART_PAUSE_MS);
     }
-    // Förpoäng: teknisk vändningsprofil (fundamentaldatat saknas ännu)
     const pre = rec => {
       let s = 0, n = 0;
       if (rec.aboveMA50) { s += 2; n++; } else { s += 0.3; n++; }
@@ -435,8 +402,6 @@ async function runPipeline() {
     };
     phase1.sort((a, b) => pre(b) - pre(a));
 
-    // Fas 2: fundamentaldatat för de bästa
-    // Urval: topp 30 + de 10 bästa USA-bolagen utanför topp 30
     const isUS = t => !t.includes(".");
     const top = phase1.slice(0, 30);
     const usExtra = phase1.filter(r => isUS(r.ticker) && !top.includes(r)).slice(0, 10);
@@ -454,7 +419,6 @@ async function runPipeline() {
       if (i < detail.length - 1) await sleep(SUMMARY_PAUSE_MS);
     }
 
-    // Spara allt
     phase1.forEach(rec => state.companies.set(rec.ticker, rec));
     state.lastRun = new Date().toISOString();
     persist();
@@ -490,7 +454,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (u.pathname === "/api/fmp-test") {
-    /* Diagnostik: testar FMP stable-API från servern */
     if (!FMP_KEY) { sendJSON(res, 200, { ok: false, error: "FMP_API_KEY saknas i miljövariabler" }); return; }
     const url = "https://financialmodelingprep.com/stable/quote?symbol=AAPL&apikey=" + encodeURIComponent(FMP_KEY);
     try {
@@ -500,6 +463,36 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       sendJSON(res, 200, { ok: false, error: e.message || String(e) });
     }
+    return;
+  }
+  if (u.pathname === "/api/import" && req.method === "POST") {
+    /* Tar emot data från den lokala insamlaren (insamlare.py).
+       Skydd: miljövariabeln IMPORT_KEY måste matcha header X-Import-Key. */
+    const key = req.headers["x-import-key"];
+    const expected = process.env.IMPORT_KEY || "";
+    if (!expected || key !== expected) {
+      sendJSON(res, 401, { ok: false, error: "fel importnyckel" });
+      return;
+    }
+    let body = "";
+    req.on("data", ch => { body += ch; if (body.length > 25e6) req.destroy(); });
+    req.on("end", () => {
+      try {
+        const j = JSON.parse(body);
+        if (!j || !Array.isArray(j.companies) || j.companies.length === 0) {
+          sendJSON(res, 400, { ok: false, error: "ogiltigt format (väntar {lastRun, companies:[...]})" });
+          return;
+        }
+        j.companies.forEach(c => state.companies.set(c.ticker, c));
+        state.lastRun = j.lastRun || new Date().toISOString();
+        state.errors = [];
+        persist();
+        console.log("Import: " + j.companies.length + " bolag mottagna från lokal insamlare");
+        sendJSON(res, 200, { ok: true, imported: j.companies.length, total: state.companies.size });
+      } catch (e) {
+        sendJSON(res, 400, { ok: false, error: "JSON-fel: " + (e.message || e) });
+      }
+    });
     return;
   }
   if (u.pathname === "/health") {
