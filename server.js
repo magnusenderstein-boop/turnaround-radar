@@ -10,8 +10,8 @@
      GET  /health           → {"ok":true,...}
    Pipeline (vid refresh):
      Fas 1: Yahoo chart (1y) för HELA universumet → tekniska indikatorer + förpoäng
-     Fas 2: Yahoo quoteSummary för de N bästa → fundamentaltal
-     Cache/persistens: data.json på disk (överlever omstart inom instansen)
+     Fas 2: Yahoo quoteSummary för de N bästa → fundamentaltal (fallback: FMP stable)
+   Cache/persistens: data.json på disk (överlever omstart inom instansen)
    ============================================================ */
 "use strict";
 const http = require("http");
@@ -238,7 +238,9 @@ async function fetchChart(ticker) {
 /* ---------- Fundamentaltal (fas 2) ---------- */
 const FMP_KEY = process.env.FMP_API_KEY || "";
 
-/* Plan C v3: FMP:s nya "stable"-API (legacy /api/v3 stängt för nya gratisnycklar) */
+/* Plan C v4: FMP:s nya "stable"-API (legacy /api/v3 stängt för nya gratisnycklar).
+   Rätt basadress: https://financialmodelingprep.com/stable/... (INTE site.financialmodelingprep.com).
+   OBS: gratisplanen täcker främst USA-bolag; nordiska tickers kan ge 403/plan-fel. */
 async function fmpFetch(url) {
   const res = await fetch(url, { headers: { "Accept": "application/json" } });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -251,8 +253,7 @@ async function fmpTry(candidates, ticker, label) {
   let lastErr = null;
   for (const c of candidates) {
     const url = c.replace("{S}", encodeURIComponent(ticker))
-      .replace("{K}", encodeURIComponent(FMP_KEY))
-      .replace("&?", "?"); // skydd om symbol-param var först
+      .replace("{K}", encodeURIComponent(FMP_KEY));
     try {
       const j = await fmpFetch(url);
       const arr = Array.isArray(j) ? j : [j];
@@ -270,17 +271,17 @@ async function fmpTry(candidates, ticker, label) {
 async function fetchSummaryFMP(ticker) {
   if (!FMP_KEY) throw new Error("FMP_API_KEY saknas");
   const [quoteA, raA, kmA, bsA, incA] = await Promise.all([
-    fmpTry(["https://site.financialmodelingprep.com/stable/quote?symbol={S}&apikey={K}",
+    fmpTry(["https://financialmodelingprep.com/stable/quote?symbol={S}&apikey={K}",
             "https://financialmodelingprep.com/api/v3/quote/{S}?apikey={K}"], ticker, "quote"),
-    fmpTry(["https://site.financialmodelingprep.com/stable/ratios-ttm?symbol={S}&apikey={K}",
-            "https://site.financialmodelingprep.com/stable/ratios?symbol={S}&apikey={K}",
+    fmpTry(["https://financialmodelingprep.com/stable/ratios-ttm?symbol={S}&apikey={K}",
+            "https://financialmodelingprep.com/stable/ratios?symbol={S}&apikey={K}",
             "https://financialmodelingprep.com/api/v3/ratios-ttm/{S}?apikey={K}"], ticker, "ratios"),
-    fmpTry(["https://site.financialmodelingprep.com/stable/key-metrics-ttm?symbol={S}&apikey={K}",
-            "https://site.financialmodelingprep.com/stable/key-metrics?symbol={S}&apikey={K}",
+    fmpTry(["https://financialmodelingprep.com/stable/key-metrics-ttm?symbol={S}&apikey={K}",
+            "https://financialmodelingprep.com/stable/key-metrics?symbol={S}&apikey={K}",
             "https://financialmodelingprep.com/api/v3/key-metrics-ttm/{S}?apikey={K}"], ticker, "key-metrics"),
-    fmpTry(["https://site.financialmodelingprep.com/stable/balance-sheet-statement?symbol={S}&period=annual&limit=2&apikey={K}",
+    fmpTry(["https://financialmodelingprep.com/stable/balance-sheet-statement?symbol={S}&period=annual&limit=2&apikey={K}",
             "https://financialmodelingprep.com/api/v3/balance-sheet-statement/{S}?limit=2&apikey={K}"], ticker, "balans"),
-    fmpTry(["https://site.financialmodelingprep.com/stable/income-statement?symbol={S}&period=annual&limit=2&apikey={K}",
+    fmpTry(["https://financialmodelingprep.com/stable/income-statement?symbol={S}&period=annual&limit=2&apikey={K}",
             "https://financialmodelingprep.com/api/v3/income-statement/{S}?limit=2&apikey={K}"], ticker, "resultat")
   ]);
   const q = quoteA[0] || {};
@@ -293,7 +294,7 @@ async function fetchSummaryFMP(ticker) {
     throw new Error("FMP tomt svar (ticker-format eller plan?)");
   }
 
-  // Tolerant fältval: hanterar bade camelCase och snake_case samt TTM/varianter
+  // Tolerant fältval: hanterar både camelCase och snake_case samt TTM/varianter
   const pick = (o, keys) => { for (const k of keys) if (o && o[k] != null) return o[k]; return null; };
   const ps = pick(ra, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm", "priceToSalesRatio"])
           ?? pick(km, ["priceToSalesRatioTTM", "price_to_sales_ratio_ttm", "priceToSalesRatio"]);
@@ -431,7 +432,7 @@ async function runPipeline() {
       }
       if (i < POC_TICKERS.length - 1) await sleep(CHART_PAUSE_MS);
     }
-    // Förpoäng: lågt P/S-viktat går inte utan fundamentaldatat; basera på teknisk vändningsprofil
+    // Förpoäng: teknisk vändningsprofil (fundamentaldatat saknas ännu)
     const pre = rec => {
       let s = 0, n = 0;
       if (rec.aboveMA50) { s += 2; n++; } else { s += 0.3; n++; }
