@@ -9,6 +9,7 @@ const IMPORT_KEY = process.env.IMPORT_KEY || '';
 const FMP_API_KEY = process.env.FMP_API_KEY || '';
 const DATA_FILE = path.join(__dirname, 'radar_data.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
+const AVANZA_LINKS_FILE = path.join(__dirname, 'avanza_links.json');
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB
 
 // Inre state
@@ -113,6 +114,18 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 500, { ok: false, error: 'index.html saknas på servern' });
     }
+  }
+
+  // GET /avanza_links.json
+  if (req.method === 'GET' && pathname === '/avanza_links.json') {
+    if (!fs.existsSync(AVANZA_LINKS_FILE)) {
+      return sendJson(res, 404, { ok: false, error: 'avanza_links.json saknas på servern' });
+    }
+    setCors(res);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.writeHead(200);
+    return fs.createReadStream(AVANZA_LINKS_FILE).pipe(res);
   }
 
   // GET /health
