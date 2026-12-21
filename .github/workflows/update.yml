@@ -1,0 +1,26 @@
+name: Uppdatera Turnaround Radar
+
+on:
+  schedule:
+    - cron: '0 17 * * 1-5'   # Automatiskt vardagar kl. 18:00 CET
+  workflow_dispatch:          # Manuell "Run workflow"-knapp när som helst
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hämta kod
+        uses: actions/checkout@v4
+
+      - name: Sätt upp Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installera yfinance
+        run: pip install "yfinance[repair]"
+
+      - name: Kör uppdatering och skicka till Render
+        env:
+          IMPORT_KEY: ${{ secrets.IMPORT_KEY }}
+        run: python uppdatera.py
