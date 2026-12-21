@@ -126,4 +126,36 @@ def collect_ticker(symbol):
     )
 
     sma200 = float(close.rolling(200).mean().iloc[-1]) if len(close) >= 200 else None
-    dist_ma200 = ((price / sma200 - 1.0) * 100.0) if sma200 and sma2
+    dist_ma200 = ((price / sma200 - 1.0) * 100.0) if sma200 and sma200 > 0 else None
+
+    bb_pct_b = None
+    if len(close) >= 20:
+        c20 = close.iloc[-20:]
+        m20 = float(c20.mean())
+        s20 = float(c20.std(ddof=0))
+        if s20 > 0:
+            bb_pct_b = (price - (m20 - 2 * s20)) / (4 * s20)
+
+    cmf20 = None
+    if len(close) >= 20:
+        h20 = high.iloc[-20:]
+        l20 = low.iloc[-20:]
+        c20 = close.iloc[-20:]
+        v20 = vol.iloc[-20:]
+        hl = (h20 - l20).replace(0, float("nan"))
+        mfm = ((c20 - l20) - (h20 - c20)) / hl
+        vsum = float(v20.sum())
+        if vsum > 0:
+            cmf20 = float((mfm.fillna(0) * v20).sum() / vsum)
+
+    vol_accum = None
+    if len(close) >= 21:
+        chg = close.diff().iloc[-20:]
+        v20 = vol.iloc[-20:]
+        up_v = float(v20[chg > 0].sum())
+        dn_v = float(v20[chg < 0].sum())
+        if dn_v > 0:
+            vol_accum = up_v / dn_v
+
+    avg_turnover_m = float((close.iloc[-20:] * vol.iloc[-20:]).mean()) / 1_000_000.0 if len(close) >= 20 else None
+    pos_52w = safe_div(price -
