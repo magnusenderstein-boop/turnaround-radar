@@ -439,12 +439,12 @@ function showDetail(ticker) {
     <div class="cat"><div class="catlabel" style="color:var(--accent);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Värdering & katalysatorer (11–16, 20)</div>${IND.filter(i => ["K", "V"].includes(i.g)).map(row).join("")}
     <div class="sub" style="margin-top:4px">Katalysatorerna sätts av dig (i v3: automatiska förslag från nyhets-/insiderskanning som du bekräftar – i PoC:n manuellt).</div></div>
     <div class="cat"><div class="catlabel" style="color:var(--accent);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Tekniskt (17–19, 21–24)</div>${IND.filter(i => i.g === "T").map(row).join("")}</div>
-    <div class="links">
-      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(c.ticker)}" target="_blank" rel="noopener">Yahoo Finance ↗</a>
-      <a href="https://www.avanza.se/sok.html?query=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">Avanza ↗</a>
-      <a href="https://se.marketscreener.com/sok/?q=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">MarketScreener ↗</a>
-      ${landOf(c.ticker) === "SE" ? `<a href="https://www.borskollen.se/riktkurser?q=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">Börskollen ↗</a>` : ""}
-    </div>`;
+   <div class="links">
+          <a href="https://finance.yahoo.com/quote/${encodeURIComponent(c.ticker)}" target="_blank" rel="noopener">Yahoo Finance ↗</a>
+          <a href="https://www.avanza.se/sok.html?query=${encodeURIComponent((c.ticker || '').split('.')[0].split('-')[0])}" target="_blank" rel="noopener">Avanza ↗</a>
+          <a href="https://www.marketscreener.com/search/?q=${encodeURIComponent((c.name || c.ticker).split(',')[0].replace(/\s+(AB|ser\.|B|A|Inc\.|Corp\.|Ltd\.|PLC|SE|AG)\b/gi, '').trim())}" target="_blank" rel="noopener">MarketScreener ↗</a>
+          ${landOf(c.ticker) === "SE" ? `<a href="https://www.borskollen.se/sok?q=${encodeURIComponent((c.name || c.ticker).split(',')[0].replace(/\s+(AB|ser\.|B|A)\b/gi, '').trim())}" target="_blank" rel="noopener">Börskollen ↗</a>` : ""}
+       </div>`;
   dlg.showModal();
 }
 function toggleFlag(ticker, key, val) {
