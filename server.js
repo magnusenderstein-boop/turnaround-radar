@@ -11,7 +11,52 @@ const DATA_FILE = path.join(__dirname, 'radar_data.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
 const AVANZA_LINKS_FILE = path.join(__dirname, 'avanza_links.json');
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+const GITHUB_REPO = process.env.GITHUB_REPO || '';
+const GITHUB_BRANCH = process.env.GITHUB_BRANCH || 'main';
+const TICKERS_PATH = process.env.TICKERS_PATH || 'tickers.txt';
+const WORKFLOW_FILE = process.env.WORKFLOW_FILE || 'update-radar.yml';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
 
+function requireAdminKey(req, res) {
+  const provided = req.headers['x-admin-key'];
+  if (!ADMIN_KEY || provided !== ADMIN_KEY) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Unauthorized' }));
+    return false;
+  }
+  return true;
+}
+
+function ghHeaders() {
+  return {
+    Authorization: `Bearer ${GITHUB_TOKEN}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': 'application/json',
+  };
+}
+
+function normalizeTickersText(input) {
+  const lines = String(input || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim().toUpperCase())
+    .filter(Boolean);
+  return [...new Set(lines)].join('\n') + (lines.length ? '\n' : '');
+}
+
+async function fetchGithubTickersFile() {
+  const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${encodeURIComponent(TICKERS_PATH)}?ref=${encodeURIComponent(GITHUB_BRANCH)}`;
+  const resp = await fetch(url, { headers: ghHeaders() });
+  if (resp.status === 404) return { content: '', sha: null };
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(`GitHub GET failed (${resp.status}): ${text}`);
+  }
+  const data = await resp.json();
+  const content = Buffer.from(data.content || '', 'base64').toString('utf8');
+  return { content, sha: data.sha };
+}
 // Inre state
 const state = {
   companies: new Map(), // ticker -> post
@@ -115,7 +160,76 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 500, { ok: false, error: 'index.html saknas på servern' });
     }
   }
+// GET /api/tickers -> läs tickers.txt från GitHub
+    if (req.method === 'GET' && pathname === '/api/tickers') {
+      try {
+        setCors(res);
+        const { content } = await fetchGithubTickersFile();
+        const tickers = content.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        return sendJson(res, 200, { ok: true, tickers, count: tickers.length, raw: content });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
 
+    // POST /api/tickers -> spara tickers.txt till GitHub
+    if (req.method === 'POST' && pathname === '/api/tickers') {
+      setCors(res);
+      if (!requireAdminKey(req, res)) return;
+      try {
+        const rawBody = await readBody(req);
+        const parsed = rawBody ? JSON.parse(rawBody) : {};
+        const normalized = normalizeTickersText(parsed.tickers ?? parsed.raw ?? '');
+        const { sha } = await fetchGithubTickersFile();
+
+        const urlGh = `https://api.github.com/repos/${GITHUB_REPO}/contents/${encodeURIComponent(TICKERS_PATH)}`;
+        const body = {
+          message: 'Update tickers.txt via Turnaround Radar UI',
+          content: Buffer.from(normalized, 'utf8').toString('base64'),
+          branch: GITHUB_BRANCH,
+          ...(sha ? { sha } : {}),
+        };
+
+        const resp = await fetch(urlGh, {
+          method: 'PUT',
+          headers: ghHeaders(),
+          body: JSON.stringify(body),
+        });
+
+        if (!resp.ok) {
+          const text = await resp.text();
+          return sendJson(res, resp.status, { ok: false, error: `GitHub PUT failed: ${text}` });
+        }
+
+        const tickers = normalized.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        return sendJson(res, 200, { ok: true, count: tickers.length, tickers });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
+
+    // POST /api/trigger-update -> starta GitHub Actions workflow
+    if (req.method === 'POST' && pathname === '/api/trigger-update') {
+      setCors(res);
+      if (!requireAdminKey(req, res)) return;
+      try {
+        const urlGh = `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW_FILE)}/dispatches`;
+        const resp = await fetch(urlGh, {
+          method: 'POST',
+          headers: ghHeaders(),
+          body: JSON.stringify({ ref: GITHUB_BRANCH }),
+        });
+
+        if (!resp.ok) {
+          const text = await resp.text();
+          return sendJson(res, resp.status, { ok: false, error: `Workflow dispatch failed: ${text}` });
+        }
+
+        return sendJson(res, 200, { ok: true, workflow: WORKFLOW_FILE, ref: GITHUB_BRANCH });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
   // GET /avanza_links.json
   if (req.method === 'GET' && pathname === '/avanza_links.json') {
     if (!fs.existsSync(AVANZA_LINKS_FILE)) {
@@ -226,7 +340,28 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 500, { ok: false, configured: true, error: err.message });
     }
   }
+// POST /api/trigger-update -> starta GitHub Actions workflow
+    if (req.method === 'POST' && pathname === '/api/trigger-update') {
+      setCors(res);
+      if (!requireAdminKey(req, res)) return;
+      try {
+        const urlGh = `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW_FILE)}/dispatches`;
+        const resp = await fetch(urlGh, {
+          method: 'POST',
+          headers: ghHeaders(),
+          body: JSON.stringify({ ref: GITHUB_BRANCH }),
+        });
 
+        if (!resp.ok) {
+          const text = await resp.text();
+          return sendJson(res, resp.status, { ok: false, error: `Workflow dispatch failed: ${text}` });
+        }
+
+        return sendJson(res, 200, { ok: true, workflow: WORKFLOW_FILE, ref: GITHUB_BRANCH });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
   // 404 för allt annat (inkl. avvecklade /api/refresh)
   return sendJson(res, 404, { ok: false, error: 'Endpoint hittades inte' });
 });
