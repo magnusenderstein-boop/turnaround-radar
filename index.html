@@ -514,5 +514,92 @@ document.querySelectorAll("th[data-k]").forEach(th => th.addEventListener("click
 $("land").addEventListener("change", render); $("preset").addEventListener("change", render);
 fetchData().then(populateLands);
 </script>
+  <section id="admin-tickers" style="margin:16px 0;padding:14px;border:1px solid var(--border,#30363d);border-radius:12px;background:var(--panel,#161b22);">
+  <h3 style="margin:0 0 10px 0;font-size:15px;">Bolagslista (tickers.txt)</h3>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+    <input id="adminKeyInput" type="password" placeholder="ADMIN_KEY" style="min-width:240px;padding:7px 9px;border-radius:8px;border:1px solid var(--border,#30363d);background:var(--bg,#0d1117);color:var(--text,#c9d1d9);" />
+    <button id="saveTickersBtn" type="button">Spara</button>
+    <button id="runWorkflowBtn" type="button">Kör nu</button>
+  </div>
+  <textarea id="tickersTextarea" rows="10" style="width:100%;font-family:ui-monospace,monospace;padding:8px;border-radius:8px;border:1px solid var(--border,#30363d);background:var(--bg,#0d1117);color:var(--text,#c9d1d9);" placeholder="En ticker per rad"></textarea>
+  <div id="adminStatus" style="margin-top:8px;font-size:12px;color:var(--muted,#8b949e);"></div>
+</section>
+
+<script>
+(function () {
+  const keyInput = document.getElementById('adminKeyInput');
+  const ta = document.getElementById('tickersTextarea');
+  const saveBtn = document.getElementById('saveTickersBtn');
+  const runBtn = document.getElementById('runWorkflowBtn');
+  const statusEl = document.getElementById('adminStatus');
+
+  const STORAGE_KEY = 'turnaround_admin_key';
+  keyInput.value = localStorage.getItem(STORAGE_KEY) || '';
+  keyInput.addEventListener('input', () => localStorage.setItem(STORAGE_KEY, keyInput.value.trim()));
+
+  function setStatus(msg, isError = false) {
+    statusEl.textContent = msg;
+    statusEl.style.color = isError ? '#f85149' : '#3fb950';
+    if (typeof toast === 'function') toast(msg);
+  }
+
+  function authHeaders() {
+    return {
+      'Content-Type': 'application/json',
+      'x-admin-key': keyInput.value.trim(),
+    };
+  }
+
+  async function loadTickers() {
+    try {
+      const r = await fetch('/api/tickers');
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      ta.value = (data.tickers || []).join('\n');
+      setStatus(`Laddade ${data.count} rader från GitHub.`);
+    } catch (e) {
+      setStatus(`Kunde inte läsa tickers: ${e.message}`, true);
+    }
+  }
+
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    try {
+      const r = await fetch('/api/tickers', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ raw: ta.value }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      ta.value = (data.tickers || []).join('\n');
+      setStatus(`Sparade ${data.count} rader till GitHub.`);
+    } catch (e) {
+      setStatus(`Spara misslyckades: ${e.message}`, true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  runBtn.addEventListener('click', async () => {
+    runBtn.disabled = true;
+    try {
+      const r = await fetch('/api/trigger-update', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      setStatus(`Startade workflow (${data.workflow} på ${data.ref}).`);
+    } catch (e) {
+      setStatus(`Kör nu misslyckades: ${e.message}`, true);
+    } finally {
+      runBtn.disabled = false;
+    }
+  });
+
+  loadTickers();
+})();
+</script>
 </body>
 </html>
